@@ -334,6 +334,13 @@ def _session_trace(cfg: dict, now: datetime | None = None) -> str:
         parts.append(f"last good cycle {(now - t).total_seconds() / 60:.0f} min ago")
     except Exception:
         parts.append("no good cycle on record")
+    try:
+        d = json.loads((_data_dir(cfg) / ".findmy_renew.json").read_text())
+        if d.get("state") == "ok":
+            h = (now - datetime.fromisoformat(d["last_attempt"])).total_seconds() / 3600
+            parts.append(f"{h:.1f} h since renewal")
+    except Exception:
+        pass
     return "; ".join(parts)
 
 
@@ -418,11 +425,17 @@ def _saved_matches(api) -> bool | None:
 # Apple rejects the token from --setup after about 8 hours (five sessions seen;
 # the token never rotates). Tested 2026-11-28: one password sign-in with the
 # saved trust token makes a new working session with no 2FA code and no prompt.
-# Rules (approved by Jonah): only after Apple REJECTS the session; at most one
-# attempt per _RENEW_MIN_GAP; works on a copy that replaces the live session
-# only if the new one returns devices; never asks Apple to send a code; after
-# ANY failure it stays off until --setup, and the usual alert goes out.
+# Rules (approved by Jonah): renew EARLY, once the sign-in is 7 h old and the
+# session still works (and as a fallback if Apple has already rejected it); at
+# most one successful sign-in per _RENEW_MIN_GAP; works on a copy that replaces
+# the live session only if the new one returns devices; never asks Apple to send
+# a code. A network failure is retried (_RENEW_RETRY_GAP, _RENEW_MAX_TRIES in a
+# row); any other failure keeps it off until --setup, and the usual alert goes
+# out when the old session dies.
 _RENEW_MIN_GAP = timedelta(hours=6)
+_RENEW_RETRY_GAP = timedelta(minutes=20)
+_RENEW_MAX_TRIES = 3
+_DEFAULT_RENEW_AFTER_HOURS = 7.0
 
 
 def _renew_path(cfg: dict) -> Path:
@@ -445,20 +458,70 @@ def _renew_blocker(cfg: dict, now: datetime) -> str | None:
         return None
     try:
         d = json.loads(path.read_text())
-        if d["state"] != "ok":
+        since = now - datetime.fromisoformat(d["last_attempt"])
+        if d["state"] == "retry":
+            if since < _RENEW_RETRY_GAP:
+                return "a network failure under 20 minutes ago"
+        elif d["state"] != "ok":
             return "the last renewal did not succeed (run --setup to re-enable)"
-        if now - datetime.fromisoformat(d["last_attempt"]) < _RENEW_MIN_GAP:
+        elif since < _RENEW_MIN_GAP:
             return "the last renewal was under 6 hours ago"
     except Exception:
         return "renewal record unreadable"
     return None
 
 
-def _write_renew(cfg: dict, state: str, now: datetime) -> None:
+def _write_renew(cfg: dict, state: str, now: datetime, tries: int = 0) -> None:
     path = _renew_path(cfg)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"state": state, "last_attempt": now.isoformat()}))
+    tmp.write_text(json.dumps({"state": state, "last_attempt": now.isoformat(), "tries": tries}))
     os.replace(tmp, path)
+
+
+def _renew_tries(cfg: dict) -> int:
+    try:
+        return int(json.loads(_renew_path(cfg).read_text()).get("tries", 0))
+    except Exception:
+        return 0
+
+
+def _is_network_error(e: BaseException) -> bool:
+    """True when the failure says only that Apple was not reached (or 5xx),
+    looking through pyicloud's wrapping."""
+    from pyicloud.exceptions import PyiCloudAPIResponseException
+    seen = 0
+    while e is not None and seen < 6:
+        if isinstance(e, (WatcherTimeout, ConnectionError, TimeoutError, socket.gaierror)):
+            return True
+        if type(e).__module__.startswith("requests") and type(e).__name__ in (
+                "ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout", "ProxyError", "SSLError"):
+            return True
+        if isinstance(e, PyiCloudAPIResponseException):
+            return _is_transient_api_error(e)
+        wrapped = [a for a in getattr(e, "args", ()) if isinstance(a, BaseException)]
+        e = e.__cause__ or (wrapped[0] if wrapped else None)
+        seen += 1
+    return False
+
+
+def _renew_due(cfg: dict, now: datetime) -> bool:
+    """Is the current sign-in old enough to replace before Apple ends it?
+    Unknown age means no (the rejection fallback still applies)."""
+    try:
+        info = _read_setup_info(cfg)
+        if not info or info.get("assumed"):
+            return False
+        signed_in = datetime.fromisoformat(info["setup_at"])
+        try:
+            d = json.loads(_renew_path(cfg).read_text())
+            if d.get("state") == "ok":
+                signed_in = max(signed_in, datetime.fromisoformat(d["last_attempt"]))
+        except FileNotFoundError:
+            pass
+        hours = float((cfg.get("findmy") or {}).get("renew_after_hours", _DEFAULT_RENEW_AFTER_HOURS))
+        return now - signed_in >= timedelta(hours=hours)
+    except Exception:
+        return False
 
 
 def _renew_session(cfg: dict, apple_id: str, now: datetime | None = None) -> tuple[bool, str]:
@@ -477,8 +540,9 @@ def _renew_session(cfg: dict, apple_id: str, now: datetime | None = None) -> tup
         creds = _load_credentials(cfg)
         if not creds or creds[0] != apple_id:
             return False, "not attempted: no saved credentials"
-        # Recorded BEFORE the attempt: a crash or timeout counts as a failure.
-        _write_renew(cfg, "attempting", now)
+        tries = _renew_tries(cfg) + 1
+        # Recorded BEFORE the attempt: a crash counts as a failure.
+        _write_renew(cfg, "attempting", now, tries)
         from pyicloud import PyiCloudService
         live = _cookie_dir(cfg)
         step = "copy"
@@ -526,13 +590,17 @@ def _renew_session(cfg: dict, apple_id: str, now: datetime | None = None) -> tup
         _write_renew(cfg, "ok", now)
         return True, "renewed: new session in place, no 2FA code asked"
     except Exception as e:  # type name only: messages can carry account details
+        retry = False
         try:
-            _write_renew(cfg, "failed", now)
+            tries = _renew_tries(cfg)
+            retry = _is_network_error(e) and tries < _RENEW_MAX_TRIES
+            _write_renew(cfg, "retry" if retry else "failed", now, tries)
         except Exception:
             pass
         if isinstance(e, WatcherTimeout):
             raise  # the whole cycle overran: let check_once report it
-        return False, f"failed at {step}: {type(e).__name__}"
+        return False, (f"failed at {step}: {type(e).__name__}"
+                       + (" (network; will retry)" if retry else ""))
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
@@ -1022,6 +1090,7 @@ class FindMyWatcher:
         print(f"[findmy_watcher] {datetime.now().isoformat()} cycle "
               f"{_cycle_facts_line(self.cfg, facts['start'], _token_fp(api.session.data.get('session_token')), _saved_matches(api))}",
               flush=True)
+        self._read_ok = True  # _renew_early() may run after the reports
         # Confirmed live (2026-09-02): this Apple ID has visibility into
         # a large shared/family group -- device_name_contains alone is
         # NOT enough to identify the right phone. Two real hazards
@@ -1084,6 +1153,7 @@ class FindMyWatcher:
         it; this fix just makes sure a timeout actually reaches that
         existing "unknown, not confirmed" path instead of hanging forever
         and never reaching it at all."""
+        self._read_ok = False
         try:
             with _hard_timeout(self.check_timeout_seconds):
                 self._session_age_heads_up()  # local-only; before, never instead of, the Apple check
@@ -1114,6 +1184,29 @@ class FindMyWatcher:
             # other background watcher in this project.
             print(f"[findmy_watcher] {datetime.now().isoformat()} check "
                   f"raised {e!r} -- continuing", flush=True)
+        # After the reports, so a renewal can never delay or lose them.
+        self._renew_early()
+
+    def _renew_early(self):
+        """Replace a still-working session before Apple ends it (about 8 h).
+        Only after a good read this cycle. Never raises."""
+        try:
+            now = datetime.now()
+            if not getattr(self, "_read_ok", False) or not _renew_due(self.cfg, now):
+                return
+            if _renew_blocker(self.cfg, now):
+                return
+            creds = _load_credentials(self.cfg)
+            if not creds:
+                return
+            age = _session_trace(self.cfg, now)
+            with _hard_timeout(self.check_timeout_seconds), _hardened_dns():
+                _ok, note = _renew_session(self.cfg, creds[0])
+            print(f"[findmy_watcher] {datetime.now().isoformat()} early renewal "
+                  f"({age}); renewal {note}", flush=True)
+        except Exception as e:
+            print(f"[findmy_watcher] {datetime.now().isoformat()} early renewal "
+                  f"did not finish ({type(e).__name__})", flush=True)
 
     def run(self):
         print(f"[findmy_watcher] {datetime.now().isoformat()} active, "

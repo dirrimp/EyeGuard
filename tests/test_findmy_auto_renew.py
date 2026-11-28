@@ -122,9 +122,47 @@ Fake._validate_token = lambda s: (_ for _ in ()).throw(PyiCloudAPIResponseExcept
 w._find_my_last_seen()
 check("network error: no sign-in, no marker", Fake.signins == 0 and fw._read_needs_setup(cfg) is None)
 Fake._validate_token = Fake._validate_token_orig
+print("-- early renewal at 7 h")
+def setup_at(cfg, hours): fw._write_setup_info(cfg, {"setup_at": (datetime.now() - timedelta(hours=hours)).isoformat(), "assumed": False, "warned_at": None})
+def healthy(hours, mode="ok"):
+    tmp, cfg, d = fresh(mode); (d / "a.session").write_text(json.dumps({"session_token": "fine", "trust_token": "t"})); setup_at(cfg, hours)
+    w = make(cfg); w._rpc = lambda *a, **k: calls.append((a[0], Fake.signins)); return cfg, d, w
+calls = []
+cfg, d, w = healthy(6.9); w.check_once()
+check("6.9 h old: no sign-in", Fake.signins == 0)
+calls = []
+cfg, d, w = healthy(7.1); w.check_once()
+check("7.1 h old: renewed while still working", Fake.signins == 1 and token(d) == "new" and not w.alerts and fw._read_needs_setup(cfg) is None)
+check("the Find My report is sent BEFORE the renewal", calls and calls[0][1] == 0, str(calls))
+w.check_once()
+check("next cycle: no second sign-in (clock restarted at the renewal)", Fake.signins == 1 and not fw._renew_due(cfg, datetime.now()))
+check("due again 7 h after the renewal", fw._renew_due(cfg, datetime.now() + timedelta(hours=7, minutes=1)))
+cfg, d, w = healthy(7.5, "2fa"); w.check_once(); w.check_once()
+check("early failure: old session kept and working, no marker, no second attempt", Fake.signins == 1 and token(d) == "fine" and fw._read_needs_setup(cfg) is None and not w.alerts)
+(d / "a.session").write_text(json.dumps({"session_token": "old", "trust_token": "t"})); w.check_once()
+check("...and when it later dies: marker + alert, still no second sign-in", fw._read_needs_setup(cfg) == "session_expired" and w.alerts == ["session_expired"] and Fake.signins == 1)
+tmp, cfg, d = fresh()
+check("unknown setup age: not due", not fw._renew_due(cfg, now))
+print("-- network failures retry, three in a row at most")
+real_srp = Fake._srp_authentication
+def net(s):
+    Fake.signins += 1
+    try: raise PyiCloudAPIResponseException("Request failed to iCloud")
+    except PyiCloudAPIResponseException as e: raise RuntimeError("wrapped") from e
+Fake._srp_authentication = net
+tmp, cfg, d = fresh()
+ok, note = fw._renew_session(cfg, "a@example.com", now)
+check("first network failure says it will retry", not ok and "will retry" in note, note)
+check("not before 20 minutes", not fw._renew_session(cfg, "a@example.com", now + timedelta(minutes=19))[0] and Fake.signins == 1)
+fw._renew_session(cfg, "a@example.com", now + timedelta(minutes=20))
+n3 = fw._renew_session(cfg, "a@example.com", now + timedelta(minutes=40))[1]
+fw._renew_session(cfg, "a@example.com", now + timedelta(days=1))
+check("stops after the third", Fake.signins == 3 and "will retry" not in n3, f"{Fake.signins} {n3}")
+Fake._srp_authentication = real_srp
+check("an Apple rejection is not treated as network", not fw._is_network_error(PyiCloudAPIResponseException("no", 401)))
 src = (ROOT / "eyeguard/findmy_watcher.py").read_text()
 check("--setup resets the renewal record", "_clear_needs_setup(cfg)\n    _reset_renew(cfg)" in src)
-check("only the rejection helper calls renewal", src.count("_renew_session(self.cfg") == 1 and src.count("_rejected(f") == 2)
+check("renewal is called only by the rejection helper and the early path", src.count("_renew_session(self.cfg") == 2 and src.count("_rejected(f") == 2)
 print()
 print("FAILED %d: %s" % (len(fails), ", ".join(fails)) if fails else "ALL OK")
 sys.exit(1 if fails else 0)
