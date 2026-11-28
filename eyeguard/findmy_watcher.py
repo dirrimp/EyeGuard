@@ -73,7 +73,7 @@ import signal
 import socket
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .net import opener as _opener
@@ -334,6 +334,13 @@ def _session_trace(cfg: dict, now: datetime | None = None) -> str:
         parts.append(f"last good cycle {(now - t).total_seconds() / 60:.0f} min ago")
     except Exception:
         parts.append("no good cycle on record")
+    try:
+        d = json.loads((_data_dir(cfg) / ".findmy_renew.json").read_text())
+        if d.get("state") == "ok":
+            h = (now - datetime.fromisoformat(d["last_attempt"])).total_seconds() / 3600
+            parts.append(f"{h:.1f} h since renewal")
+    except Exception:
+        pass
     return "; ".join(parts)
 
 
@@ -412,6 +419,191 @@ def _saved_matches(api) -> bool | None:
         return on_disk == api.session.data.get("session_token")
     except Exception:
         return None
+
+
+# --- Automatic session renewal (2026-11-28) --------------------------------
+# Apple rejects the token from --setup after about 8 hours (five sessions seen;
+# the token never rotates). Tested 2026-11-28: one password sign-in with the
+# saved trust token makes a new working session with no 2FA code and no prompt.
+# Rules (approved by Jonah): renew EARLY, once the sign-in is 7 h old and the
+# session still works (and as a fallback if Apple has already rejected it); at
+# most one successful sign-in per _RENEW_MIN_GAP; works on a copy that replaces
+# the live session only if the new one returns devices; never asks Apple to send
+# a code. A network failure is retried (_RENEW_RETRY_GAP, _RENEW_MAX_TRIES in a
+# row); any other failure keeps it off until --setup, and the usual alert goes
+# out when the old session dies.
+_RENEW_MIN_GAP = timedelta(hours=6)
+_RENEW_RETRY_GAP = timedelta(minutes=20)
+_RENEW_MAX_TRIES = 3
+_DEFAULT_RENEW_AFTER_HOURS = 7.0
+
+
+def _renew_path(cfg: dict) -> Path:
+    return _data_dir(cfg) / ".findmy_renew.json"
+
+
+def _reset_renew(cfg: dict) -> None:
+    try:
+        _renew_path(cfg).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _renew_blocker(cfg: dict, now: datetime) -> str | None:
+    """Why a renewal may not be attempted now, or None. Fails closed."""
+    if not (cfg.get("findmy") or {}).get("auto_renew", True):
+        return "turned off in config"
+    path = _renew_path(cfg)
+    if not path.exists():
+        return None
+    try:
+        d = json.loads(path.read_text())
+        since = now - datetime.fromisoformat(d["last_attempt"])
+        if d["state"] == "retry":
+            if since < _RENEW_RETRY_GAP:
+                return "a network failure under 20 minutes ago"
+        elif d["state"] != "ok":
+            return "the last renewal did not succeed (run --setup to re-enable)"
+        elif since < _RENEW_MIN_GAP:
+            return "the last renewal was under 6 hours ago"
+    except Exception:
+        return "renewal record unreadable"
+    return None
+
+
+def _write_renew(cfg: dict, state: str, now: datetime, tries: int = 0) -> None:
+    path = _renew_path(cfg)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"state": state, "last_attempt": now.isoformat(), "tries": tries}))
+    os.replace(tmp, path)
+
+
+def _renew_tries(cfg: dict) -> int:
+    try:
+        return int(json.loads(_renew_path(cfg).read_text()).get("tries", 0))
+    except Exception:
+        return 0
+
+
+def _is_network_error(e: BaseException) -> bool:
+    """True when the failure says only that Apple was not reached (or 5xx),
+    looking through pyicloud's wrapping."""
+    from pyicloud.exceptions import PyiCloudAPIResponseException
+    seen = 0
+    while e is not None and seen < 6:
+        if isinstance(e, (WatcherTimeout, ConnectionError, TimeoutError, socket.gaierror)):
+            return True
+        if type(e).__module__.startswith("requests") and type(e).__name__ in (
+                "ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout", "ProxyError", "SSLError"):
+            return True
+        if isinstance(e, PyiCloudAPIResponseException):
+            return _is_transient_api_error(e)
+        wrapped = [a for a in getattr(e, "args", ()) if isinstance(a, BaseException)]
+        e = e.__cause__ or (wrapped[0] if wrapped else None)
+        seen += 1
+    return False
+
+
+def _renew_due(cfg: dict, now: datetime) -> bool:
+    """Is the current sign-in old enough to replace before Apple ends it?
+    Unknown age means no (the rejection fallback still applies)."""
+    try:
+        info = _read_setup_info(cfg)
+        if not info or info.get("assumed"):
+            return False
+        signed_in = datetime.fromisoformat(info["setup_at"])
+        try:
+            d = json.loads(_renew_path(cfg).read_text())
+            if d.get("state") == "ok":
+                signed_in = max(signed_in, datetime.fromisoformat(d["last_attempt"]))
+        except FileNotFoundError:
+            pass
+        hours = float((cfg.get("findmy") or {}).get("renew_after_hours", _DEFAULT_RENEW_AFTER_HOURS))
+        return now - signed_in >= timedelta(hours=hours)
+    except Exception:
+        return False
+
+
+def _renew_session(cfg: dict, apple_id: str, now: datetime | None = None) -> tuple[bool, str]:
+    """One password sign-in on a copy of the session. (True, note) only if the
+    copy then lists devices and has replaced the live session files. Logs and
+    returns step names and error type names only. Never raises."""
+    import shutil
+    import tempfile
+    now = now or datetime.now()
+    work = None
+    step = "checks"
+    try:
+        blocker = _renew_blocker(cfg, now)
+        if blocker:
+            return False, f"not attempted: {blocker}"
+        creds = _load_credentials(cfg)
+        if not creds or creds[0] != apple_id:
+            return False, "not attempted: no saved credentials"
+        tries = _renew_tries(cfg) + 1
+        # Recorded BEFORE the attempt: a crash counts as a failure.
+        _write_renew(cfg, "attempting", now, tries)
+        from pyicloud import PyiCloudService
+        live = _cookie_dir(cfg)
+        step = "copy"
+        work = Path(tempfile.mkdtemp(prefix=".findmy_renew_work-", dir=_data_dir(cfg)))
+        copy = work / "session"
+        shutil.copytree(live, copy)
+        api = PyiCloudService(creds[0], creds[1], cookie_directory=str(copy), authenticate=False)
+        asked_2fa = []
+
+        def saw_2fa(*_a, **_k):  # record it; send no code
+            asked_2fa.append(True)
+            return {}
+
+        def no_other_sign_in():  # pyicloud may call this itself after an error
+            raise RuntimeError("blocked")
+
+        api._get_mfa_auth_options = saw_2fa
+        api._request_2fa_code = saw_2fa
+        api._authenticate = no_other_sign_in
+        old = api.session.data.get("session_token")
+        if not api.session.data.get("trust_token"):
+            _write_renew(cfg, "failed", now)
+            return False, "failed: no trust token saved"
+        step = "password sign-in"
+        api._srp_authentication()
+        if asked_2fa:
+            _write_renew(cfg, "failed", now)
+            return False, "failed: Apple demanded a 2FA code"
+        if api.session.data.get("session_token") in (None, old):
+            _write_renew(cfg, "failed", now)
+            return False, "failed: no new session token"
+        step = "accountLogin"
+        _token_only_reauth(api)
+        api._authenticate = lambda: _token_only_reauth(api)
+        step = "device list"
+        if not list(api.devices):
+            _write_renew(cfg, "failed", now)
+            return False, "failed: the new session listed no devices"
+        step = "replace session files"
+        for f in copy.iterdir():
+            if f.is_file():
+                tmp = live / (f.name + ".new")
+                shutil.copy2(f, tmp)
+                os.replace(tmp, live / f.name)
+        _write_renew(cfg, "ok", now)
+        return True, "renewed: new session in place, no 2FA code asked"
+    except Exception as e:  # type name only: messages can carry account details
+        retry = False
+        try:
+            tries = _renew_tries(cfg)
+            retry = _is_network_error(e) and tries < _RENEW_MAX_TRIES
+            _write_renew(cfg, "retry" if retry else "failed", now, tries)
+        except Exception:
+            pass
+        if isinstance(e, WatcherTimeout):
+            raise  # the whole cycle overran: let check_once report it
+        return False, (f"failed at {step}: {type(e).__name__}"
+                       + (" (network; will retry)" if retry else ""))
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _setup_info_path(cfg: dict) -> Path:
@@ -603,6 +795,7 @@ def setup(cfg: dict):
     print(f"Login succeeded. Devices visible in Find My: {devices}")
     _save_credentials(cfg, apple_id, password)
     _clear_needs_setup(cfg)
+    _reset_renew(cfg)
     _record_setup(cfg)
     print(f"Saved to {_credentials_path(cfg)} (chmod 600). "
           "The background watcher will pick this up on its next cycle.")
@@ -788,10 +981,19 @@ class FindMyWatcher:
 
         facts = {"start": None}
 
+        def _rejected(why: str):
+            # Apple rejected the saved session: try ONE renewal, else give up
+            # exactly as before (marker + alert).
+            ok, note = _renew_session(self.cfg, apple_id)
+            print(f"[findmy_watcher] {datetime.now().isoformat()} session rejected "
+                  f"({_session_trace(self.cfg)}); renewal {note}", flush=True)
+            if not ok:
+                _dead("session_expired", why)
+
         def _dead(reason: str, why: str):
             print(f"[findmy_watcher] {datetime.now().isoformat()} {why} -- "
                   f"saved session unusable; backing off until 'findmy_watcher"
-                  f".py --setup' is re-run (no password sign-in attempted)",
+                  f".py --setup' is re-run",
                   flush=True)
             print(f"[findmy_watcher] {datetime.now().isoformat()} death trace: "
                   f"{_session_trace(self.cfg)}", flush=True)
@@ -811,7 +1013,9 @@ class FindMyWatcher:
         # /validate and goes straight to the same SRP path. Both are only
         # reachable if pyicloud HOLDS the password. So unattended mode never
         # gives it one (password=None, authenticate=False): SRP then raises
-        # 'No password set' locally, before any network request.
+        # 'No password set' locally, before any network request. The ONLY
+        # unattended password use is _renew_session() (2026-11-28), after Apple
+        # has rejected the session.
         with _hardened_dns():
             try:
                 api = PyiCloudService(apple_id, None,
@@ -834,7 +1038,7 @@ class FindMyWatcher:
                               f"({e!r}) -- skipping this cycle, no sign-in",
                               flush=True)
                         return None
-                    _dead("session_expired", f"session validate rejected ({e!r})")
+                    _rejected(f"session validate rejected ({e!r})")
                     return None
                 api._update_state()
                 # Token-only re-auth for Find My's 450 (see helper docstring);
@@ -878,7 +1082,7 @@ class FindMyWatcher:
             except (PyiCloudFailedLoginException,
                     PyiCloud2FARequiredException) as e:
                 # accountLogin rejected the session token (really expired).
-                _dead("session_expired", f"token re-auth rejected ({e!r})")
+                _rejected(f"token re-auth rejected ({e!r})")
                 return None
         _note_ok(self.cfg)
         print(f"[findmy_watcher] {datetime.now().isoformat()} cycle ok "
@@ -886,6 +1090,7 @@ class FindMyWatcher:
         print(f"[findmy_watcher] {datetime.now().isoformat()} cycle "
               f"{_cycle_facts_line(self.cfg, facts['start'], _token_fp(api.session.data.get('session_token')), _saved_matches(api))}",
               flush=True)
+        self._read_ok = True  # _renew_early() may run after the reports
         # Confirmed live (2026-09-02): this Apple ID has visibility into
         # a large shared/family group -- device_name_contains alone is
         # NOT enough to identify the right phone. Two real hazards
@@ -948,6 +1153,7 @@ class FindMyWatcher:
         it; this fix just makes sure a timeout actually reaches that
         existing "unknown, not confirmed" path instead of hanging forever
         and never reaching it at all."""
+        self._read_ok = False
         try:
             with _hard_timeout(self.check_timeout_seconds):
                 self._session_age_heads_up()  # local-only; before, never instead of, the Apple check
@@ -978,6 +1184,29 @@ class FindMyWatcher:
             # other background watcher in this project.
             print(f"[findmy_watcher] {datetime.now().isoformat()} check "
                   f"raised {e!r} -- continuing", flush=True)
+        # After the reports, so a renewal can never delay or lose them.
+        self._renew_early()
+
+    def _renew_early(self):
+        """Replace a still-working session before Apple ends it (about 8 h).
+        Only after a good read this cycle. Never raises."""
+        try:
+            now = datetime.now()
+            if not getattr(self, "_read_ok", False) or not _renew_due(self.cfg, now):
+                return
+            if _renew_blocker(self.cfg, now):
+                return
+            creds = _load_credentials(self.cfg)
+            if not creds:
+                return
+            age = _session_trace(self.cfg, now)
+            with _hard_timeout(self.check_timeout_seconds), _hardened_dns():
+                _ok, note = _renew_session(self.cfg, creds[0])
+            print(f"[findmy_watcher] {datetime.now().isoformat()} early renewal "
+                  f"({age}); renewal {note}", flush=True)
+        except Exception as e:
+            print(f"[findmy_watcher] {datetime.now().isoformat()} early renewal "
+                  f"did not finish ({type(e).__name__})", flush=True)
 
     def run(self):
         print(f"[findmy_watcher] {datetime.now().isoformat()} active, "
