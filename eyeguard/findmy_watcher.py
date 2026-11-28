@@ -73,7 +73,7 @@ import signal
 import socket
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .net import opener as _opener
@@ -414,6 +414,130 @@ def _saved_matches(api) -> bool | None:
         return None
 
 
+# --- Automatic session renewal (2026-11-28) --------------------------------
+# Apple rejects the token from --setup after about 8 hours (five sessions seen;
+# the token never rotates). Tested 2026-11-28: one password sign-in with the
+# saved trust token makes a new working session with no 2FA code and no prompt.
+# Rules (approved by Jonah): only after Apple REJECTS the session; at most one
+# attempt per _RENEW_MIN_GAP; works on a copy that replaces the live session
+# only if the new one returns devices; never asks Apple to send a code; after
+# ANY failure it stays off until --setup, and the usual alert goes out.
+_RENEW_MIN_GAP = timedelta(hours=6)
+
+
+def _renew_path(cfg: dict) -> Path:
+    return _data_dir(cfg) / ".findmy_renew.json"
+
+
+def _reset_renew(cfg: dict) -> None:
+    try:
+        _renew_path(cfg).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _renew_blocker(cfg: dict, now: datetime) -> str | None:
+    """Why a renewal may not be attempted now, or None. Fails closed."""
+    if not (cfg.get("findmy") or {}).get("auto_renew", True):
+        return "turned off in config"
+    path = _renew_path(cfg)
+    if not path.exists():
+        return None
+    try:
+        d = json.loads(path.read_text())
+        if d["state"] != "ok":
+            return "the last renewal did not succeed (run --setup to re-enable)"
+        if now - datetime.fromisoformat(d["last_attempt"]) < _RENEW_MIN_GAP:
+            return "the last renewal was under 6 hours ago"
+    except Exception:
+        return "renewal record unreadable"
+    return None
+
+
+def _write_renew(cfg: dict, state: str, now: datetime) -> None:
+    path = _renew_path(cfg)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"state": state, "last_attempt": now.isoformat()}))
+    os.replace(tmp, path)
+
+
+def _renew_session(cfg: dict, apple_id: str, now: datetime | None = None) -> tuple[bool, str]:
+    """One password sign-in on a copy of the session. (True, note) only if the
+    copy then lists devices and has replaced the live session files. Logs and
+    returns step names and error type names only. Never raises."""
+    import shutil
+    import tempfile
+    now = now or datetime.now()
+    work = None
+    step = "checks"
+    try:
+        blocker = _renew_blocker(cfg, now)
+        if blocker:
+            return False, f"not attempted: {blocker}"
+        creds = _load_credentials(cfg)
+        if not creds or creds[0] != apple_id:
+            return False, "not attempted: no saved credentials"
+        # Recorded BEFORE the attempt: a crash or timeout counts as a failure.
+        _write_renew(cfg, "attempting", now)
+        from pyicloud import PyiCloudService
+        live = _cookie_dir(cfg)
+        step = "copy"
+        work = Path(tempfile.mkdtemp(prefix=".findmy_renew_work-", dir=_data_dir(cfg)))
+        copy = work / "session"
+        shutil.copytree(live, copy)
+        api = PyiCloudService(creds[0], creds[1], cookie_directory=str(copy), authenticate=False)
+        asked_2fa = []
+
+        def saw_2fa(*_a, **_k):  # record it; send no code
+            asked_2fa.append(True)
+            return {}
+
+        def no_other_sign_in():  # pyicloud may call this itself after an error
+            raise RuntimeError("blocked")
+
+        api._get_mfa_auth_options = saw_2fa
+        api._request_2fa_code = saw_2fa
+        api._authenticate = no_other_sign_in
+        old = api.session.data.get("session_token")
+        if not api.session.data.get("trust_token"):
+            _write_renew(cfg, "failed", now)
+            return False, "failed: no trust token saved"
+        step = "password sign-in"
+        api._srp_authentication()
+        if asked_2fa:
+            _write_renew(cfg, "failed", now)
+            return False, "failed: Apple demanded a 2FA code"
+        if api.session.data.get("session_token") in (None, old):
+            _write_renew(cfg, "failed", now)
+            return False, "failed: no new session token"
+        step = "accountLogin"
+        _token_only_reauth(api)
+        api._authenticate = lambda: _token_only_reauth(api)
+        step = "device list"
+        if not list(api.devices):
+            _write_renew(cfg, "failed", now)
+            return False, "failed: the new session listed no devices"
+        step = "replace session files"
+        for f in copy.iterdir():
+            if f.is_file():
+                tmp = live / (f.name + ".new")
+                shutil.copy2(f, tmp)
+                os.replace(tmp, live / f.name)
+        _write_renew(cfg, "ok", now)
+        return True, "renewed: new session in place, no 2FA code asked"
+    except Exception as e:  # type name only: messages can carry account details
+        try:
+            _write_renew(cfg, "failed", now)
+        except Exception:
+            pass
+        if isinstance(e, WatcherTimeout):
+            raise  # the whole cycle overran: let check_once report it
+        return False, f"failed at {step}: {type(e).__name__}"
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def _setup_info_path(cfg: dict) -> Path:
     # Beside (not inside) the session dir; holds timestamps only -- no
     # credential or session contents.
@@ -603,6 +727,7 @@ def setup(cfg: dict):
     print(f"Login succeeded. Devices visible in Find My: {devices}")
     _save_credentials(cfg, apple_id, password)
     _clear_needs_setup(cfg)
+    _reset_renew(cfg)
     _record_setup(cfg)
     print(f"Saved to {_credentials_path(cfg)} (chmod 600). "
           "The background watcher will pick this up on its next cycle.")
@@ -788,10 +913,19 @@ class FindMyWatcher:
 
         facts = {"start": None}
 
+        def _rejected(why: str):
+            # Apple rejected the saved session: try ONE renewal, else give up
+            # exactly as before (marker + alert).
+            ok, note = _renew_session(self.cfg, apple_id)
+            print(f"[findmy_watcher] {datetime.now().isoformat()} session rejected "
+                  f"({_session_trace(self.cfg)}); renewal {note}", flush=True)
+            if not ok:
+                _dead("session_expired", why)
+
         def _dead(reason: str, why: str):
             print(f"[findmy_watcher] {datetime.now().isoformat()} {why} -- "
                   f"saved session unusable; backing off until 'findmy_watcher"
-                  f".py --setup' is re-run (no password sign-in attempted)",
+                  f".py --setup' is re-run",
                   flush=True)
             print(f"[findmy_watcher] {datetime.now().isoformat()} death trace: "
                   f"{_session_trace(self.cfg)}", flush=True)
@@ -811,7 +945,9 @@ class FindMyWatcher:
         # /validate and goes straight to the same SRP path. Both are only
         # reachable if pyicloud HOLDS the password. So unattended mode never
         # gives it one (password=None, authenticate=False): SRP then raises
-        # 'No password set' locally, before any network request.
+        # 'No password set' locally, before any network request. The ONLY
+        # unattended password use is _renew_session() (2026-11-28), after Apple
+        # has rejected the session.
         with _hardened_dns():
             try:
                 api = PyiCloudService(apple_id, None,
@@ -834,7 +970,7 @@ class FindMyWatcher:
                               f"({e!r}) -- skipping this cycle, no sign-in",
                               flush=True)
                         return None
-                    _dead("session_expired", f"session validate rejected ({e!r})")
+                    _rejected(f"session validate rejected ({e!r})")
                     return None
                 api._update_state()
                 # Token-only re-auth for Find My's 450 (see helper docstring);
@@ -878,7 +1014,7 @@ class FindMyWatcher:
             except (PyiCloudFailedLoginException,
                     PyiCloud2FARequiredException) as e:
                 # accountLogin rejected the session token (really expired).
-                _dead("session_expired", f"token re-auth rejected ({e!r})")
+                _rejected(f"token re-auth rejected ({e!r})")
                 return None
         _note_ok(self.cfg)
         print(f"[findmy_watcher] {datetime.now().isoformat()} cycle ok "

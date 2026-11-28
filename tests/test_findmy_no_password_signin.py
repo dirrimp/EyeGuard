@@ -7,6 +7,8 @@ failed /validate probe (even a transient network error) or a Find My 450
 re-auth fell through to a full SRP sign-in -> "Apple Account Sign In
 Requested" prompts on Jonah's devices. No network, no credentials needed:
 pyicloud's PyiCloudService is replaced by a fake that records how it was built.
+Since 2026-11-28 one exception exists: renewal after a REJECTED session (tests/test_findmy_auto_renew.py). The
+fake here cannot sign in, so a rejection in these tests ends in the same marker and alert as before.
 Run: python3 tests/test_findmy_no_password_signin.py  (bundled python has pyicloud)
 """
 import sys
