@@ -845,8 +845,14 @@ class FindMyWatcher:
         self.device_name_contains = device_name_contains.lower()
         self.check_seconds = check_seconds
         self.check_timeout_seconds = check_timeout_seconds
+        # Shadow mode (a second install being proven, e.g. the G11): reads Find My
+        # and logs, but sends NOTHING to the server. Never set in the Mac config.
+        self.shadow = bool((cfg.get("findmy") or {}).get("shadow", False))
 
     def _rpc(self, name: str, params: dict):
+        if self.shadow:
+            print(f"[findmy_watcher] {datetime.now().isoformat()} shadow: not sending {name}", flush=True)
+            return
         import urllib.request
         req = urllib.request.Request(
             f"{self.base}/rest/v1/rpc/{name}",
@@ -858,6 +864,9 @@ class FindMyWatcher:
             r.read()
 
     def _post_flag(self, row: dict) -> None:
+        if self.shadow:
+            print(f"[findmy_watcher] {datetime.now().isoformat()} shadow: not posting a dashboard row", flush=True)
+            return
         import urllib.request
         req = urllib.request.Request(
             f"{self.base}/rest/v1/flags",
@@ -1241,9 +1250,15 @@ def _setup_tree_problem(base: Path, system_tree: Path = SYSTEM_TREE) -> str | No
             % (base, system_tree, system_tree))
 
 
+def _load_config(path: str) -> dict:
+    # Same as main.load_config, without importing the Mac-only agent: this file also runs on the G11.
+    import yaml
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
 def main():
     import argparse
-    from .main import load_config
     p = argparse.ArgumentParser(prog="eyeguard-findmy-watcher")
     p.add_argument("--config", default=str(_BASE / "config.yaml"))
     p.add_argument("--setup", action="store_true",
@@ -1273,7 +1288,7 @@ def main():
         if problem:
             print(problem, file=sys.stderr)
             sys.exit(2)
-    cfg = load_config(args.config)
+    cfg = _load_config(args.config)
 
     if args.setup:
         setup(cfg)

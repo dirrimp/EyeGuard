@@ -1,0 +1,1 @@
+*/10 * * * * cd /opt/kev/findmy && /opt/kev/findmy/venv/bin/python -m eyeguard.findmy_watcher --once --config /opt/kev/findmy/config.yaml >> /opt/kev/findmy-data/findmy.log 2>&1  # EyeGuard Find My cross-check

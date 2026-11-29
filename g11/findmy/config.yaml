@@ -1,0 +1,18 @@
+# Find My cross-check on the G11. supabase and device names must equal the root config.yaml (tests/test_findmy_g11.py).
+# findmy.shadow: true = reads Find My and logs, sends nothing. The cutover PR sets it false and disables the Mac copy.
+logging:
+  flag_log: /opt/kev/findmy-data/flags.jsonl
+supabase:
+  enabled: true
+  url: https://ucgldleacehxjjwwqomk.supabase.co
+  api_key: sb_publishable_y9pDf3aBNY4Le5u9tbUXzg_qCRvMn-b
+findmy:
+  enabled: true
+  check_seconds: 600
+  check_timeout_seconds: 120
+  setup_warn_days: 21
+  device_name_contains: Jonah’s iPhone
+  jada_device_name_contains:
+  - jonah dirrim
+  - iphone 16
+  shadow: true
