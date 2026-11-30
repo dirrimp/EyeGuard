@@ -26,7 +26,9 @@ sqlx = (ROOT / "supabase/onn_media_exempt.sql").read_text()                  # p
 sqlf = (ROOT / "supabase/onn_black_facts.sql").read_text()                  # patches it again with the two black-frame counts
 print("manifest")
 perms = [p.get(A + "name") for p in man.findall("uses-permission")]
-check("INTERNET is the ONLY permission", perms == ["android.permission.INTERNET"], str(perms))
+check("exactly two permissions: INTERNET and usage access", perms == ["android.permission.INTERNET", "android.permission.PACKAGE_USAGE_STATS"], str(perms))
+q = man.find("queries")
+check("the only package made visible by name is YouTube TV", q is not None and [(c.tag, c.get(A + "name")) for c in q] == [("package", "com.google.android.youtube.tvunplugged")])
 app = man.find("application")
 comps = [c.tag for c in app if c.tag in ("service", "receiver", "provider", "activity")]
 check("exactly two components, both services (the monitor and the media listener)", comps == ["service", "service"], str(comps))
@@ -70,9 +72,14 @@ check("the title is read only while the session is PLAYING", re.search(r"if \(pl
 check("the exemption is decided in one place (MediaFacts.exempt) and used only straight after a black frame",
       java["GuardService.java"].count("MediaFacts.exempt(") == 1 and "if (stats.lastBlack) noteBlack();" in java["GuardService.java"]
       and "exemptLastBlack" in java["FrameStats.java"] and "lastBlack && blackExempt < black" in java["FrameStats.java"])
-check("the exemption's front app moves only through MediaFacts.front (window changes), and the exemption reads that value, never the any-event one",
-      java["GuardService.java"].count("frontPackage =") == 2 and "frontPackage = MediaFacts.front(frontPackage, pkg, e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);" in java["GuardService.java"]
-      and "String front = frontPackage;" in java["GuardService.java"] and "MediaFacts.exempt(true, front, playing)" in java["GuardService.java"])
+check("the exemption's front app is Android's usage-access answer, asked only for a black frame; accessibility events never feed it",
+      java["GuardService.java"].count("FrontProbe.frontPackage(") == 1 and "String front = FrontProbe.frontPackage(this);" in java["GuardService.java"]
+      and "MediaFacts.exempt(true, front, playing)" in java["GuardService.java"] and "frontPackage = " not in java["GuardService.java"])
+check("usage events are used for nothing else: one reader, activity front/pause and boot events only, no usage totals, nothing logged, stored or sent",
+      [k for k, v in java.items() if "UsageStatsManager" in code(v)] == ["FrontProbe.java"] and "queryUsageStats" not in alljava and "queryAndAggregate" not in alljava
+      and not re.search(r"JSONObject|java\.net|Log\.|System\.(out|err)|File", code(java["FrontProbe.java"]) + code(java["FrontTracker.java"]))
+      and set(re.findall(r"UsageEvents\.Event\.([A-Z_]+)", java["FrontProbe.java"])) == {"ACTIVITY_RESUMED", "ACTIVITY_PAUSED", "DEVICE_SHUTDOWN", "DEVICE_STARTUP"})
+check("usage access can only be switched on from outside: the app holds no way to grant it", not re.search(r"appops|AppOpsManager|setMode|ACTION_USAGE_ACCESS_SETTINGS", code(alljava)))
 check("the two black-frame counts are integers capped by the black count",
       'o.put("black_front", s.blackFront)' in java["Heartbeat.java"] and 'o.put("black_playing", s.blackPlaying)' in java["Heartbeat.java"]
       and "front && blackFront < black" in java["FrameStats.java"] and "playing && blackPlaying < black" in java["FrameStats.java"])

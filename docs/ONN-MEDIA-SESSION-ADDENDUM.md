@@ -51,3 +51,7 @@ The listener is enabled by the ADB step at install (`cmd notification allow_list
 
 ## Not changed by this PR
 No code, SQL, device, router or alert behaviour. The current `onn_black` alert stays exactly as it is until the later phases ship.
+
+## Update 2026-11-30 (app 0.3.2)
+Design points 3 and 4 said the foreground app comes from the monitor's accessibility events. On the real box that never identified YouTube TV
+(0.3.0, 0.3.1). From 0.3.2 it comes from Android's usage-access record of activities. See `android/onn-monitor/README.md`.
