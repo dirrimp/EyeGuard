@@ -23,6 +23,7 @@ sql = (ROOT / "supabase/onn_monitor_phase1.sql").read_text()
 sql3 = (ROOT / "supabase/onn_monitor_phase5a_titlefacts.sql").read_text()   # the live heartbeat function since phase 5a (phase 3 body + 4 title counts)
 sqlx = (ROOT / "supabase/onn_media_exempt.sql").read_text()                  # patches that heartbeat with black_exempt, titles_sent, listener_ok
 
+sqlf = (ROOT / "supabase/onn_black_facts.sql").read_text()                  # patches it again with the two black-frame counts
 print("manifest")
 perms = [p.get(A + "name") for p in man.findall("uses-permission")]
 check("INTERNET is the ONLY permission", perms == ["android.permission.INTERNET"], str(perms))
@@ -69,6 +70,12 @@ check("the title is read only while the session is PLAYING", re.search(r"if \(pl
 check("the exemption is decided in one place (MediaFacts.exempt) and used only straight after a black frame",
       java["GuardService.java"].count("MediaFacts.exempt(") == 1 and "if (stats.lastBlack) noteBlack();" in java["GuardService.java"]
       and "exemptLastBlack" in java["FrameStats.java"] and "lastBlack && blackExempt < black" in java["FrameStats.java"])
+check("the exemption's front app moves only through MediaFacts.front (window changes), and the exemption reads that value, never the any-event one",
+      java["GuardService.java"].count("frontPackage =") == 2 and "frontPackage = MediaFacts.front(frontPackage, pkg, e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);" in java["GuardService.java"]
+      and "String front = frontPackage;" in java["GuardService.java"] and "MediaFacts.exempt(true, front, playing)" in java["GuardService.java"])
+check("the two black-frame counts are integers capped by the black count",
+      'o.put("black_front", s.blackFront)' in java["Heartbeat.java"] and 'o.put("black_playing", s.blackPlaying)' in java["Heartbeat.java"]
+      and "front && blackFront < black" in java["FrameStats.java"] and "playing && blackPlaying < black" in java["FrameStats.java"])
 check("a title is encrypted BEFORE it is queued and the plaintext is wiped; nothing but ciphertext reaches TitleUploader",
       java["GuardService.java"].index("Egf2.encrypt(plain, recipients, name)") < java["GuardService.java"].index("titleUploader.enqueue(") and "Arrays.fill(plain, (byte) 0)" in java["GuardService.java"]
       and "titleUploader.enqueue(new TitleUploader.Pending(name, enc, now))" in java["GuardService.java"])
@@ -93,7 +100,7 @@ check("the token is read only from the config file, never hard-coded", not re.se
 
 print("heartbeat matches the database function")
 fn = sql3[sql3.index("create or replace function public.eg_onn_heartbeat"):sql3.index("revoke execute on function public.eg_onn_heartbeat")]
-sql_fields = set(re.findall(r"p_info->>'([a-z_0-9]+)'", fn)) | set(re.findall(r"p_info->>''([a-z_0-9]+)''", sqlx))
+sql_fields = set(re.findall(r"p_info->>'([a-z_0-9]+)'", fn)) | set(re.findall(r"p_info->>''([a-z_0-9]+)''", sqlx + sqlf))
 java_fields = set(re.findall(r'o\.put\("([a-z_0-9]+)"', java["Heartbeat.java"]))
 check("the three media fields are the ones the media-exempt SQL reads", {"black_exempt", "titles_sent", "listener_ok"} <= sql_fields)
 check("every field the phase 3 heartbeat function reads is sent (the model fields are required together)",

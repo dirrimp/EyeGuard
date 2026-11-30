@@ -19,6 +19,13 @@ final class MediaFacts {
     static final int MAX_TITLE = 200;
     static final long MIN_GAP_MS = 60_000L;   // at most one title record a minute (the server also refuses more than 120 an hour)
 
+    /** The package counted as "in front" for the exemption after one accessibility event. Only a WINDOW change moves it: a content update
+     *  can come from any app or system surface in the background, and would otherwise replace YouTube TV while its video (which sends no
+     *  events of its own) keeps playing. Starts empty, which excuses nothing. */
+    static String front(String current, String eventPackage, boolean windowStateChanged) {
+        return windowStateChanged && eventPackage != null ? eventPackage : current;
+    }
+
     /** The one place the exemption is decided. */
     static boolean exempt(boolean frameBlack, String foregroundPackage, boolean youtubeTvPlaying) {
         return frameBlack && youtubeTvPlaying && YOUTUBE_TV.equals(foregroundPackage);
