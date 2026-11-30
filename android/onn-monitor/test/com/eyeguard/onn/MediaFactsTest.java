@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 /** Plain-JVM test for MediaFacts (NOT part of the APK):
- *    javac --release 11 -d /tmp/c android/onn-monitor/src/com/eyeguard/onn/MediaFacts.java android/onn-monitor/test/com/eyeguard/onn/MediaFactsTest.java
+ *    javac --release 11 -d /tmp/c android/onn-monitor/src/com/eyeguard/onn/MediaFacts.java android/onn-monitor/src/com/eyeguard/onn/FrontTracker.java android/onn-monitor/test/com/eyeguard/onn/MediaFactsTest.java
  *    java -cp /tmp/c com.eyeguard.onn.MediaFactsTest
  *  Synthetic strings only. */
 public class MediaFactsTest {
@@ -22,15 +22,22 @@ public class MediaFactsTest {
                                           "com.android.chrome", "", null, "com.google.android.youtube.tvunplugged.fake", " com.google.android.youtube.tvunplugged"})
             check("black + playing but foreground is " + other + " -> NOT excused", !MediaFacts.exempt(true, other, true));
 
-        System.out.println("which app is in front (window changes only)");
-        String home = "me.efesser.flauncher", other = "com.android.systemui";
-        check("nothing is in front at start, so nothing is excused", !MediaFacts.exempt(true, MediaFacts.front("", yt, false), true));
-        check("a YouTube TV window change puts it in front", yt.equals(MediaFacts.front("", yt, true)));
-        check("a background content update from another app does not replace it", yt.equals(MediaFacts.front(yt, other, false)));
-        check("a YouTube TV content update alone does not put it in front", home.equals(MediaFacts.front(home, yt, false)));
-        check("switching to another app -> black frames NOT excused, even if YouTube TV still says playing", !MediaFacts.exempt(true, MediaFacts.front(yt, home, true), true));
-        check("a system window change takes the front (safe direction)", !MediaFacts.exempt(true, MediaFacts.front(yt, other, true), true));
-        check("an event without a package changes nothing", yt.equals(MediaFacts.front(yt, null, true)));
+        System.out.println("which app is on screen (Android activity events, oldest first)");
+        String home = "me.efesser.flauncher", other = "org.smarttube.stable";
+        FrontTracker ft = new FrontTracker();
+        check("nothing known at start, so nothing is excused", ft.front().isEmpty() && !MediaFacts.exempt(true, ft.front(), true));
+        ft.resumed(home, "Home"); ft.paused(home, "Home"); ft.resumed(yt, "Main");
+        check("home then YouTube TV: YouTube TV is on screen", yt.equals(ft.front()) && MediaFacts.exempt(true, ft.front(), true));
+        ft.resumed(yt, "Player"); ft.paused(yt, "Main");
+        check("a late pause of an older screen changes nothing", yt.equals(ft.front()));
+        ft.paused(yt, "Player");
+        check("YouTube TV pauses and nothing else is reported: NOT excused", !MediaFacts.exempt(true, ft.front(), true));
+        ft.resumed(yt, "Player"); ft.paused(yt, "Player"); ft.resumed(other, "Video");
+        check("switching to another app: NOT excused, even if YouTube TV still says playing", !MediaFacts.exempt(true, ft.front(), true));
+        ft.resumed(yt, "Player"); ft.clear();
+        check("a reboot forgets what was on screen before", ft.front().isEmpty());
+        ft.resumed(yt, "Player"); ft.resumed(null, "X"); ft.paused(null, "Player");
+        check("events without a package change nothing", yt.equals(ft.front()));
 
         System.out.println("titles");
         check("plain title is kept", "Some Show S2 E4".equals(MediaFacts.cleanTitle("Some Show S2 E4")));
