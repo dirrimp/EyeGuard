@@ -45,7 +45,8 @@ public class GuardService extends AccessibilityService {
     private int framesFlagged;                                                // io thread only
     private Handler main;
     private volatile boolean connected;
-    private volatile String lastPackage = "";
+    private volatile String lastPackage = "";                                 // latest event of any kind: screensaver check, flag email
+    private volatile String frontPackage = "";                                // latest WINDOW change: the media exemption (MediaFacts.front)
     private long lastTick, lastBeat;                                          // main thread only (elapsedRealtime)
 
     private final Runnable shotTask = new Runnable() {
@@ -116,6 +117,7 @@ public class GuardService extends AccessibilityService {
         if (p != null) lastPackage = p.toString();
         // Phase 5a facts: only allowlisted media apps are read at all; the text is turned into counts on the io thread and dropped.
         String pkg = p == null ? null : p.toString();
+        frontPackage = MediaFacts.front(frontPackage, pkg, e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
         if (!TitleFacts.watched(pkg)) return;
         StringBuilder sb = new StringBuilder();
         List<CharSequence> parts = e.getText();
@@ -255,7 +257,10 @@ public class GuardService extends AccessibilityService {
     private void noteBlack() {
         try {
             MediaProbe.Reading r = MediaProbe.youtubeTv(this);
-            if (!MediaFacts.exempt(true, lastPackage, r.ok && r.playing)) return;
+            boolean playing = r.ok && r.playing;
+            String front = frontPackage;
+            stats.blackFacts(MediaFacts.YOUTUBE_TV.equals(front), playing);    // two counts, so a failing exemption says which half failed
+            if (!MediaFacts.exempt(true, front, playing)) return;
             stats.exemptLastBlack();
             sendTitle(r.title);
         } catch (Throwable ignored) { }      // a failure here only means the frame counts as black, which is the safe direction

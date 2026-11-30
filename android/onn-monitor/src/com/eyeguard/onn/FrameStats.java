@@ -16,6 +16,8 @@ final class FrameStats {
     int attempted, succeeded, analysed, black;
     /** Black frames excused as YouTube TV playing (MediaFacts.exempt). Counted only right after a black frame, so it can never exceed black. */
     int blackExempt;
+    /** Of the black frames: how many had YouTube TV in front, and how many had it playing. Diagnostic counts; they excuse nothing. */
+    int blackFront, blackPlaying;
     /** Was the frame passed to the last success() black? (io thread only, read straight after success().) */
     boolean lastBlack;
     long screenOnMs;
@@ -46,7 +48,14 @@ final class FrameStats {
     /** Call only when lastBlack is true. */
     void exemptLastBlack() { if (lastBlack && blackExempt < black) blackExempt++; }
 
+    /** Call only when lastBlack is true. */
+    void blackFacts(boolean front, boolean playing) {
+        if (!lastBlack) return;
+        if (front && blackFront < black) blackFront++;
+        if (playing && blackPlaying < black) blackPlaying++;
+    }
+
     int distinct() { return hashes.size(); }
 
-    void reset() { attempted = succeeded = analysed = black = blackExempt = 0; lastBlack = false; screenOnMs = 0; hashes.clear(); }
+    void reset() { attempted = succeeded = analysed = black = blackExempt = blackFront = blackPlaying = 0; lastBlack = false; screenOnMs = 0; hashes.clear(); }
 }

@@ -22,6 +22,16 @@ public class MediaFactsTest {
                                           "com.android.chrome", "", null, "com.google.android.youtube.tvunplugged.fake", " com.google.android.youtube.tvunplugged"})
             check("black + playing but foreground is " + other + " -> NOT excused", !MediaFacts.exempt(true, other, true));
 
+        System.out.println("which app is in front (window changes only)");
+        String home = "me.efesser.flauncher", other = "com.android.systemui";
+        check("nothing is in front at start, so nothing is excused", !MediaFacts.exempt(true, MediaFacts.front("", yt, false), true));
+        check("a YouTube TV window change puts it in front", yt.equals(MediaFacts.front("", yt, true)));
+        check("a background content update from another app does not replace it", yt.equals(MediaFacts.front(yt, other, false)));
+        check("a YouTube TV content update alone does not put it in front", home.equals(MediaFacts.front(home, yt, false)));
+        check("switching to another app -> black frames NOT excused, even if YouTube TV still says playing", !MediaFacts.exempt(true, MediaFacts.front(yt, home, true), true));
+        check("a system window change takes the front (safe direction)", !MediaFacts.exempt(true, MediaFacts.front(yt, other, true), true));
+        check("an event without a package changes nothing", yt.equals(MediaFacts.front(yt, null, true)));
+
         System.out.println("titles");
         check("plain title is kept", "Some Show S2 E4".equals(MediaFacts.cleanTitle("Some Show S2 E4")));
         check("control characters and runs of white space collapse", "A B C".equals(MediaFacts.cleanTitle("  A\t\tB\n\u0000 C  ")));

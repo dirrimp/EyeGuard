@@ -58,6 +58,8 @@ final class Heartbeat {
         o.put("black_exempt", s.blackExempt);     // 0.3.0: black frames excused as YouTube TV playing; the server honours it only with a title record
         o.put("titles_sent", titlesSent);         // encrypted title records delivered in this window (a count, never text)
         o.put("listener_ok", listenerOk);         // the media listener is enabled (the server alerts if it is off)
+        o.put("black_front", s.blackFront);       // 0.3.1: black frames with YouTube TV in front (a count)
+        o.put("black_playing", s.blackPlaying);   // 0.3.1: black frames with YouTube TV playing (a count)
         o.put("distinct_hashes", s.distinct());
         o.put("reenabled", 0);                    // never self-re-enables (no WRITE_SECURE_SETTINGS)
         if (d != null) {                          // phase 3: the model hash must come with its self-test, or the server refuses the beat
