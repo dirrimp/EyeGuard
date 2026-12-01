@@ -47,6 +47,7 @@ Approved 2026-11 (already live, listed after the 2026-11 replay):
   These are detection DATA from third parties: a bad or emptied list can hide a VPN/Tor bypass. A change that
   drops a list, or accepts a much smaller one without a log line, is EG-COV-01.
 - G11 NanoMDM to Apple's push service (APNs, #114): wakes the supervised iPhone for MDM checks.
+- Find My cross-check (Mac since 2026-09; G11 copy since #207) to Apple's iCloud sign-in and Find My services, via pyicloud.
 
 ## Things that look like bugs but are not
 - The anon key in config.yaml is public by design.

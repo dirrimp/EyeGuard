@@ -81,6 +81,35 @@ check("restoring everything returns to the manifest values", pl.attestation()["i
 check("the report carries hashes only (no file content, no paths, no token)",
       all(v is None or v.startswith("sha256:") for v in base.values()) and "ab" * 32 not in json.dumps(base))
 
+print("A2b. the Find My install is reported too (not yet in the manifest: the cutover adds it)")
+import re
+fm = t / "fm"; fmdata = t / "fmdata"
+fenv = dict(env, FM_DIR=str(fm), DATA_DIR=str(fmdata), SKIP_VENV="1")
+r = subprocess.run(["bash", str(ROOT / "deploy/g11_findmy_install.sh")], capture_output=True, text=True, env=fenv)
+check("Find My installer ran", r.returncode == 0, r.stderr)
+pl.FINDMY_DIR = str(fm)
+rep = pl.attestation()["items"]
+want = {"file:findmy_watcher.py": "eyeguard/findmy_watcher.py", "file:findmy_net.py": "eyeguard/net.py",
+        "file:findmy_init.py": "eyeguard/__init__.py", "file:findmy_config.yaml": "g11/findmy/config.yaml",
+        "file:findmy_requirements.txt": "g11/findmy/requirements.txt"}
+check("each installed Find My file reports the repo file's sha256",
+      all(rep[k] == sha((ROOT / v).read_bytes()) for k, v in want.items()), str(rep))
+fline = [l for l in store.read_text().splitlines() if "findmy_watcher" in l]
+prod = fline[0].replace(str(fmdata), "/opt/kev/findmy-data").replace(str(fm), "/opt/kev/findmy")
+template = [l for l in (ROOT / "deploy/g11-findmy.cron").read_text().splitlines() if l.strip()][0].strip()
+check("the Find My cron line the installer writes is the template (production paths) and is what gets hashed",
+      len(fline) == 1 and prod == template and rep["cron:findmy"] == sha(fline[0].encode()), prod)
+check("the Find My line does not disturb the poller or listener cron hashes",
+      rep["cron:poller"] != rep["cron:findmy"] and sum("poll.py" in l for l in store.read_text().splitlines()) == 1)
+(fm / "eyeguard/findmy_watcher.py").write_text("# edited\n")
+check("editing the installed watcher changes its hash", pl.attestation()["items"]["file:findmy_watcher.py"] != rep["file:findmy_watcher.py"])
+(fm / "config.yaml").unlink()
+check("a missing Find My file is reported as null", pl.attestation()["items"]["file:findmy_config.yaml"] is None)
+check("item names and count are accepted by eg_mdm_attest's rules",
+      len(rep) <= 50 and all(re.fullmatch(r"(file|cron):[A-Za-z0-9_.-]{1,60}", k) for k in rep))
+check("this change publishes the same manifest items as before (no new item can read as 'missing' yet)",
+      not any("findmy" in k for k in man["items"]))
+
 print("A3. eg_report.py --attest")
 cdir = tempfile.mkdtemp(); conf = os.path.join(cdir, "c.json")
 json.dump({"supabase_url": "https://x.invalid", "anon_key": "a", "device_token": "t" * 64}, open(conf, "w")); os.chmod(conf, 0o600)
