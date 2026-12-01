@@ -12,9 +12,15 @@ must be left out of the G11 backups.
 ## Phases
 1. **Install in shadow mode** (this PR). The G11 reads Find My and logs; it sends nothing to the server. The Mac stays as it is.
    Pass: at least 48 h of good cycles, renewals included, with the Mac session not disturbed by the second login.
-2. **Cut over** (next PR). G11 `shadow: false`, Mac `findmy.enabled: false`, in one merge, and the G11 files and cron line added
-   to the G11 manifest and attestation. Two live copies must never both report: they share one "session expired" flag, which
-   one would set and the other clear, repeating the email.
+2. **Cut over**, in three merges so a normal deploy never reads as drift. Each one is installed on the G11 before the next merges.
+   - 2a. The poller also reports the Find My files and cron line (the server ignores them until a manifest lists them), and the
+     library pins are updated. Install: `deploy/g11_findmy_install.sh` and `deploy/g11_install.sh`.
+   - 2b. The G11 manifest lists those items. Nothing to install: the G11 already reports matching hashes.
+   - 2c. G11 `shadow: false` and Mac `findmy.enabled: false` in one merge. The Mac stops by itself; then run
+     `deploy/g11_findmy_install.sh` on the G11 (reads as "older approved code" until then, emailed only after 24 h).
+     Two live copies must never both report: they share one "session expired" flag, which one would set and the other clear,
+     repeating the email.
+   - Not attested: the installed Python packages in the venv (only the pinned list is).
 3. **Server** (SQL, Dad runs it). The "cross-check went silent" email is gated on the Mac being awake; remove that gate so a
    dead G11 copy is reported at any hour.
 

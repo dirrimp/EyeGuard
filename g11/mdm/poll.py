@@ -592,6 +592,12 @@ def file_hash(path):
         return None                          # missing = reported as missing, never skipped
 
 
+FINDMY_DIR = os.environ.get("FM_DIR", "/opt/kev/findmy")  # same default as deploy/g11_findmy_install.sh
+FINDMY_FILES = {"file:findmy_watcher.py": "eyeguard/findmy_watcher.py", "file:findmy_net.py": "eyeguard/net.py",
+                "file:findmy_init.py": "eyeguard/__init__.py", "file:findmy_config.yaml": "config.yaml",
+                "file:findmy_requirements.txt": "requirements.txt"}
+
+
 def attestation():
     """What this G11 is actually running, as hashes only (no content). The SERVER compares
     this with the manifest Dad's CI published; see supabase/g11_attest.sql for exactly what
@@ -603,11 +609,14 @@ def attestation():
              "file:poll.py": file_hash(os.path.abspath(__file__)),
              "file:hook.py": file_hash(HOOK_PATH),
              "file:poke_listener.py": file_hash(os.path.join(here, "poke_listener.py"))}
+    for key, rel in FINDMY_FILES.items():  # the server ignores items its latest manifest does not list
+        items[key] = file_hash(os.path.join(FINDMY_DIR, rel))
     try:
         cur = subprocess.run([CRONTAB_CMD, "-l"], capture_output=True, text=True, timeout=20).stdout
     except Exception:
         cur = ""
-    for key, needle in (("cron:poller", "poll.py"), ("cron:poke", "poke_listener.py")):
+    for key, needle in (("cron:poller", "poll.py"), ("cron:poke", "poke_listener.py"),
+                        ("cron:findmy", "eyeguard.findmy_watcher")):
         lines = [l.strip() for l in cur.splitlines() if needle in l and not l.lstrip().startswith("#")]
         # exactly one live line per job is expected; none, or extras, hash to something no manifest has
         items[key] = ("sha256:" + hashlib.sha256(lines[0].encode()).hexdigest()) if len(lines) == 1 else \
