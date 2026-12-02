@@ -33,3 +33,4 @@
 {"rule": "EG-SEC-03", "pr": 210, "verdict": "fixed", "reason": "Find My talks to Apple iCloud from the Mac and now the G11, but the context map did not list it; line added in the same PR."}
 {"rule": "EG-COV-03", "pr": 213, "verdict": "fixed", "reason": "Deploy raced the lid close by 4 s so the restarted monitor sent alive heartbeats during DarkWake; it now starts suspended while the sleep marker is set. Signal, false positive and false negative are in the PR body."}
 {"rule": "EG-COV-05", "pr": 213, "verdict": "fixed", "reason": "Test shows a monitor started while awake still sends alive and resumes on wake, marker clear or input; mutation check fails 7 checks."}
+{"rule": "EG-COV-01", "pr": 212, "verdict": "accepted", "reason": "Jada dark email now waits 5 minutes of darkness (iOS idles the tunnel 100-170 s); labelled REDUCES COVERAGE with the delay and the short-toggle limit stated; needs Dad review."}
