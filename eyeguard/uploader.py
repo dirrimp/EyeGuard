@@ -44,6 +44,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import sleep_marker
 from .net import opener as _opener
 
 _NS = uuid.UUID("e7e9f1c0-0000-4000-8000-eeeeeeeeeeee")  # stable namespace
@@ -78,6 +79,9 @@ class SupabaseUploader:
         # a bad extra key is skipped and logged, never allowed to stop a frame from being encrypted for Dad.
         self.encryption_extra_keys = self._valid_extra_keys(encryption_extra_public_keys or [])
         self._suspended = False  # True between sleep/power-off and wake
+        self._marker_suspended = False  # True when WE STARTED while the Mac was in a real sleep (2026-12-02), see _start_suspended_if_asleep()
+        self._boot_epoch = None
+        self._boot_epoch_read = False
         self._status_provider = None  # returns {screen_ok, frames_analyzed}
         self._heartbeat_failing = False  # logged on first failure + recovery only
         self._resumed_at = 0.0  # time.time() of the last resume() call
@@ -281,11 +285,64 @@ class SupabaseUploader:
             except Exception:
                 pass  # best-effort -- inability to check is not evidence either way
 
+    # ---- started during a real sleep (2026-12-02) ----------------------------
+    # A deploy restarted this process 2 s after the lid closed (the deploy had passed its sleep check 4 s earlier). The new process knew nothing
+    # about the sleep, so at the next Maintenance DarkWake it sent "alive" heartbeats with no screen to see, then the Mac slept again: "lost view of
+    # the screen", "Find My cross-check went silent" and "monitoring went dark" two hours after the lid closed (same class as 2026-11-24).
+    # session_watcher's root-written marker (sleep_marker.py) says whether a real sleep is in progress. A process that STARTS while it is set stays
+    # suspended (sends the clean sleep beacon, never "alive") until a wake: the normal wake event, the marker being cleared, or keyboard/mouse input
+    # after the sleep began. Nothing can be captured while the Mac sleeps, so no capture is lost.
+
+    def _marker_asleep_since(self):
+        """Epoch the marker was written if it says a real sleep is in progress, else None. Never raises."""
+        try:
+            if not self._boot_epoch_read:
+                self._boot_epoch = sleep_marker.boot_epoch()
+                self._boot_epoch_read = True
+            if not sleep_marker.is_asleep(boot_epoch=self._boot_epoch):
+                return None
+            return int(sleep_marker.MARKER.read_text().strip())
+        except Exception:
+            return None
+
+    @staticmethod
+    def _seconds_since_input():
+        """Seconds since the last keyboard/mouse/trackpad event of the logged-in session, or None if it cannot be read."""
+        try:
+            import Quartz
+            return float(Quartz.CGEventSourceSecondsSinceLastEventType(
+                Quartz.kCGEventSourceStateCombinedSessionState, 0xFFFFFFFF))
+        except Exception:
+            return None
+
+    def _start_suspended_if_asleep(self) -> bool:
+        if self._marker_asleep_since() is None:
+            return False
+        self._suspended = True
+        self._marker_suspended = True
+        self._log_diag("started during a real sleep (marker set): staying suspended until the Mac wakes")
+        return True
+
+    def _end_marker_suspend_if_awake(self):
+        if not self._marker_suspended:
+            return
+        since = self._marker_asleep_since()
+        idle = self._seconds_since_input()
+        input_since_sleep = idle is not None and since is not None and idle < time.time() - since - 5
+        if since is None or input_since_sleep:
+            self._log_diag("marker-suspended and the Mac is awake (%s): resuming"
+                           % ("marker cleared" if since is None else "input after the sleep began"))
+            self.resume()      # clears _marker_suspended, sends the alive heartbeat
+
     def _worker(self):
+        self._start_suspended_if_asleep()
         # Pulse once right away so "last seen" is fresh the moment we start.
         if self.heartbeat:
             try:
-                self.send_heartbeat()
+                if self._suspended:
+                    self._send_suspend_beacon()
+                else:
+                    self.send_heartbeat()
                 self._heartbeat_ok()
             except Exception as e:
                 self._heartbeat_failed(e, "startup pulse")
@@ -304,6 +361,7 @@ class SupabaseUploader:
             # never held hostage behind a backlog of ordinary activity
             # uploads -- _flush() itself is also now capped per cycle (see
             # its own docstring) as defense in depth.
+            self._end_marker_suspend_if_awake()
             if self.heartbeat:
                 try:
                     self._heartbeat_with_fast_retry()
@@ -397,6 +455,7 @@ class SupabaseUploader:
         see supabase/anon_client_pivot.sql's eg_report_suspend() docstring for
         the accepted residual this implies."""
         self._suspended = True
+        self._marker_suspended = False     # a real sleep event supersedes the marker-based start state
         try:
             self._send_suspend_beacon()
             self._heartbeat_ok()
@@ -406,6 +465,7 @@ class SupabaseUploader:
     def resume(self):
         """Mac woke: back to alive (also clears the gone-dark `alerted` flag)."""
         self._suspended = False
+        self._marker_suspended = False
         self._resumed_at = time.time()
         try:
             self.send_heartbeat()
