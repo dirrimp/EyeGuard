@@ -20,7 +20,8 @@ must be left out of the G11 backups.
      and the G11 copy reads "older approved code" (email only after 24 h) until `deploy/g11_findmy_install.sh` is re-run there.
    - 2c. G11 `shadow: false` and Mac `findmy.enabled: false` in one merge. The Mac stops by itself; then run
      `deploy/g11_findmy_install.sh` on the G11 (reads as "older approved code" until then, emailed only after 24 h).
-     Two live copies must never both report: they share one "session expired" flag, which one would set and the other clear,
+     Merge, then install on the G11 at once (the Mac stops within minutes of its deploy; until the G11 install the cross-check
+     is down, so phone-dark emails read "unconfirmed"). Two live copies must never both report: they share one "session expired" flag, which one would set and the other clear,
      repeating the email.
    - Not attested: the installed Python packages in the venv (only the pinned list is).
 3. **Server** (SQL, Dad runs it). The "cross-check went silent" email is gated on the Mac being awake; remove that gate so a
@@ -31,6 +32,9 @@ must be left out of the G11 backups.
 - The report is self-made on the G11, where Jonah has root: tamper-evident at best, as on the Mac, where the report is also
   accepted from anyone holding the public key. This does not change that.
 - If the G11 is off, phone-dark emails fall back to "unconfirmed", as today with the Mac asleep.
+
+## Rollback of 2c
+Set the Mac `findmy.enabled: true` and the G11 `shadow: true` in one PR (or on the G11, edit `/opt/kev/findmy/config.yaml`, which reads as drift until merged).
 
 ## Install (after merge)
 On the G11, in an up-to-date checkout: `deploy/g11_findmy_install.sh --dry-run`, then without the flag. Then once, in a real

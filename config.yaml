@@ -822,8 +822,10 @@ session_watcher:
 # (this file is git-tracked) -- they live in EyeGuard-data/.findmy_credentials.json
 # (chmod 600), written once by `findmy_watcher.py --setup`, which only Jonah
 # can run since it needs an interactive 2FA code from his own phone.
+# 2026-12-03: the Find My cross-check runs on the G11 now (docs/FINDMY-ON-G11.md, phase 2c). Two live copies must never
+# both report (they share one session-expired flag). To go back to the Mac: set this true AND shadow: true on the G11.
 findmy:
-  enabled: true
+  enabled: false
   check_seconds: 600
   # Hard wall-clock cap on one check-and-report cycle, regardless of WHERE
   # inside it a call blocks (see eyeguard/findmy_watcher.py's module
