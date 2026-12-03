@@ -38,4 +38,5 @@
 {"rule":"EG-COV-01","pr":"215","verdict":"accepted","reason":"moves the Find My cross-check Mac -> G11; one live copy at a time, fallback unchanged; disclosed as REDUCES COVERAGE for both approvals"}
 {"rule":"EG-COV-01","pr":"216","verdict":"accepted","reason":"adds alerting (silent cross-check emailed while the Mac sleeps); threshold, flag and recipients unchanged; tested before/after"}
 {"rule":"EG-COV-01","pr":"217","verdict":"accepted","reason":"Onn same-picture email and its all-clear dropped, dashboard incident kept; disclosed as REDUCES COVERAGE; other Onn alerts verified to still email"}
+{"rule":"EG-COV-05","pr":"218","verdict":"accepted","reason":"router relay also sends the existing suspend beacon; adds a path to an already-accepted capability; fake-suspend check unchanged; real silence still alerts"}
 {"rule":"EG-COV-01","pr":"219","verdict":"accepted","reason":"removes one alert address (duplicate via Gmail forward); disclosed as REDUCES COVERAGE; guard keeps at least 2 recipients; address kept out of the repo"}

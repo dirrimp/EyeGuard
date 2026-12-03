@@ -1911,6 +1911,18 @@ def sleep_relay_loop():
             sb_rpc("eg_watcher_report_sleep", {})
             print(f"[eyeguard-phone] relayed sleep signal from {addr[0]} "
                   f"({msg.get('reason', '?')})", flush=True)
+            if msg.get("reason") in ("WillSleep", "WillPowerOff", "WillRestart"):
+                # 2026-12-03: ALSO tell the server the main monitor is suspending (the same eg_report_suspend() the monitor sends
+                # itself, accepted capability, still checked by the fake-suspend test). The monitor's own beacon goes over the
+                # internet at the moment Wi-Fi is going down and can be lost: 2026-12-02 21:12 the lid closed, the beacon never
+                # landed, and "monitoring went dark" fired 3 minutes later during a normal sleep. The next real heartbeat after
+                # wake sets status back to alive, so a Mac that stays awake or a cancelled sleep is not silenced.
+                try:
+                    sb_rpc("eg_report_suspend", {})
+                    print(f"[eyeguard-phone] relayed suspend beacon from {addr[0]} "
+                          f"({msg.get('reason')})", flush=True)
+                except Exception as e:
+                    print(f"[eyeguard-phone] suspend relay error: {e!r}", flush=True)
         except Exception as e:
             print(f"[eyeguard-phone] sleep relay error: {e!r}", flush=True)
 
