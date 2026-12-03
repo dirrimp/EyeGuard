@@ -45,7 +45,7 @@ async function boot(setup) {
     && box.textContent.includes("<img src=x onerror=document.title='XSS'>"));
 
   check("monitoring gaps are listed, with the open one flagged", /Monitoring gaps \(2\)/.test(box.textContent)
-    && /Monitor stopped reporting/.test(box.textContent) && /STILL OPEN/.test(box.textContent) && box.querySelectorAll("details")[1].open);
+    && /Monitor stopped reporting/.test(box.textContent) && /STILL OPEN/.test(box.textContent) && [...box.querySelectorAll("details")].find(e => /Monitoring gaps/.test(e.textContent)).open);
   check("a resolved gap is not presented as proof nothing happened", /not proof nothing happened/.test(box.textContent));
   check("incident detail text is escaped", !box.querySelector(".asub b") && box.textContent.includes("<b>x</b>"));
 
