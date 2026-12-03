@@ -16,8 +16,8 @@ for k in ("url", "api_key"):
     check(f"supabase {k} equals the root config", g11["supabase"][k] == mac["supabase"][k])
 for k in ("device_name_contains", "jada_device_name_contains", "check_seconds", "check_timeout_seconds"):
     check(f"findmy {k} equals the root config", g11["findmy"][k] == mac["findmy"][k])
-check("G11 starts in shadow mode", g11["findmy"]["shadow"] is True)
-check("the Mac config is NOT in shadow mode (it would silence the cross-check)", "shadow" not in mac["findmy"] and mac["findmy"]["enabled"] is True)
+check("G11 reports for real (phase 2c): shadow is off", g11["findmy"]["shadow"] is False and g11["findmy"]["enabled"] is True)
+check("the Mac copy is off, so exactly ONE live copy reports (two share one session-expired flag)", mac["findmy"]["enabled"] is False and "shadow" not in mac["findmy"])
 from eyeguard import findmy_watcher as fw
 sent = []
 fw._opener = type("O", (), {"open": lambda self, *a, **k: sent.append(a) or (_ for _ in ()).throw(AssertionError("network"))})()
