@@ -36,3 +36,4 @@
 {"rule": "EG-COV-01", "pr": 212, "verdict": "accepted", "reason": "Jada dark email now waits 5 minutes of darkness (iOS idles the tunnel 100-170 s); labelled REDUCES COVERAGE with the delay and the short-toggle limit stated; needs Dad review."}
 {"rule":"EG-COV-05","pr":"214","verdict":"accepted","reason":"manifest-only change; G11 live hashes verified equal to the new manifest items before merge, nothing sent or silenced"}
 {"rule":"EG-COV-01","pr":"215","verdict":"accepted","reason":"moves the Find My cross-check Mac -> G11; one live copy at a time, fallback unchanged; disclosed as REDUCES COVERAGE for both approvals"}
+{"rule":"EG-COV-01","pr":"216","verdict":"accepted","reason":"adds alerting (silent cross-check emailed while the Mac sleeps); threshold, flag and recipients unchanged; tested before/after"}

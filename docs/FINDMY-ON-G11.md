@@ -25,7 +25,7 @@ must be left out of the G11 backups.
      repeating the email.
    - Not attested: the installed Python packages in the venv (only the pinned list is).
 3. **Server** (SQL, Dad runs it). The "cross-check went silent" email is gated on the Mac being awake; remove that gate so a
-   dead G11 copy is reported at any hour.
+   dead G11 copy is reported at any hour. Done by `supabase/findmy_silent_email_any_hour.sql` (Dad runs it).
 
 ## Honest limits
 - Until phase 2 the G11 files are not attested. They report nothing in that phase.
