@@ -15,7 +15,9 @@ must be left out of the G11 backups.
 2. **Cut over**, in three merges so a normal deploy never reads as drift. Each one is installed on the G11 before the next merges.
    - 2a. The poller also reports the Find My files and cron line (the server ignores them until a manifest lists them), and the
      library pins are updated. Install: `deploy/g11_findmy_install.sh` and `deploy/g11_install.sh`.
-   - 2b. The G11 manifest lists those items. Nothing to install: the G11 already reports matching hashes.
+   - 2b. The G11 manifest lists those items (five files + `cron:findmy`). Nothing to install: the G11 already reports matching hashes.
+     Note: `eyeguard/net.py` and `eyeguard/__init__.py` are shared with the Mac, so a PR that changes either publishes a new manifest
+     and the G11 copy reads "older approved code" (email only after 24 h) until `deploy/g11_findmy_install.sh` is re-run there.
    - 2c. G11 `shadow: false` and Mac `findmy.enabled: false` in one merge. The Mac stops by itself; then run
      `deploy/g11_findmy_install.sh` on the G11 (reads as "older approved code" until then, emailed only after 24 h).
      Two live copies must never both report: they share one "session expired" flag, which one would set and the other clear,
