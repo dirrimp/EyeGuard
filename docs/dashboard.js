@@ -69,34 +69,30 @@ function pruneFrameCache(rows){   // keep decrypted frames only for rows still o
 }
 function renderViewKey(){
   const box = $("viewkey"); box.replaceChildren();
-  const d = document.createElement("details"); d.className = "vk"; const sm = document.createElement("summary");
+  const h = document.createElement("h2"); h.textContent = "Image viewing";
   const p = (t)=>{ const e = document.createElement("p"); e.textContent = t; return e; };
-  const btn = (id, t, fn)=>{ const b = document.createElement("button"); b.className = "btn"; b.id = id; b.textContent = t; b.addEventListener("click", fn); return b; };
+  const btn = (id, t, fn, cls)=>{ const b = document.createElement("button"); b.className = "btn" + (cls ? " " + cls : ""); b.id = id; b.textContent = t; b.addEventListener("click", fn); return b; };
+  box.append(h);
   if(!(window.crypto && crypto.subtle && window.indexedDB && window.EGViewer)){
-    sm.textContent = "Image viewing: not available in this browser";
-    d.append(sm, p("This browser cannot hold a viewing key (it needs a secure page, WebCrypto and IndexedDB)."));
+    box.append(p("This browser can't hold a viewing key."));
   } else if(!device){
-    sm.textContent = "Image viewing: not set up on this device";
-    d.append(sm, p("Review images are encrypted. To view them here, this device creates a key that never leaves it: nobody, not even this page, can export it. Dad then approves the device by adding its public key. Frames saved after he approves open here; older ones stay locked."),
-      btn("vkSetup", "Set up image viewing on this device", async ()=>{
+    box.append(p("Images are encrypted. Create a key that stays on this device, then Dad approves it."),
+      btn("vkSetup", "Set up", async ()=>{
         try{ device = await EGViewer.enroll(); }catch(e){ alert("Could not create a key in this browser."); return; }
-        renderViewKey(); load(); }));
+        renderViewKey(); load(); }, "primary"));
   } else {
-    sm.textContent = "Image viewing: key on this device"; d.open = true;
     const fp = document.createElement("div"); fp.className = "vkfp"; fp.textContent = "Fingerprint: " + device.fingerprint;
     const ta = document.createElement("textarea"); ta.readOnly = true; ta.rows = 6; ta.value = device.pem;
     const row = document.createElement("div"); row.className = "vkbtns";
     row.append(btn("vkCopy", "Copy public key", async ()=>{
       try{ await navigator.clipboard.writeText(device.pem); } catch(e){ ta.select(); document.execCommand("copy"); } }),
-      btn("vkRemove", "Remove key from this device", async ()=>{
+      btn("vkRemove", "Remove key", async ()=>{
         if(!confirm("Remove the viewing key from this device? You would need Dad to approve a new key to view images again.")) return;
         await EGViewer.removeDevice(); device = null;
         for(const u of frameCache.values()) URL.revokeObjectURL(u); frameCache.clear();
         renderViewKey(); load(); }));
-    d.append(sm, p("Send this public key to Dad. He checks the fingerprint with you (in person or by voice) before approving it. The public key is safe to share; the private half cannot leave this device."), fp, ta, row,
-      p("Frames saved before Dad approves this device stay locked. If you clear this site's data or switch browsers, set up again and ask Dad to approve the new key."));
+    box.append(p("Key on this device. Send the public key to Dad and confirm the fingerprint with him. Images saved before he approves stay locked."), fp, ta, row);
   }
-  box.append(d);
 }
 let pollTimer = null;
 
@@ -173,7 +169,7 @@ async function loadApps(){
     sb.from("mdm_apps").select("*").order("first_seen_at",{ascending:false}),
     sb.from("mdm_incidents").select("*").order("started_at",{ascending:false}).limit(30),
     sb.rpc("eg_mdm_attest_status")]);
-  if(ov.error || ap.error){ box.innerHTML=""; return; }
+  if(ov.error || ap.error){ box.innerHTML=""; setTab("navApps", false); return; }
   const gaps = inc.error ? [] : (inc.data||[]);
   const o = ov.data||{}, apps = ap.data||[];
   const pend = apps.filter(a=>a.status==="pending"), den = apps.filter(a=>a.status==="denied"),
@@ -193,28 +189,32 @@ async function loadApps(){
   const chips = [sup, att, ["", "Last app list "+esc(ago(o.last_snapshot_at))],
                  ["ok", okk.length+" approved"], pend.length? ["warn", pend.length+" pending"] : null,
                  den.length? ["bad", den.length+" denied"] : null, blk].filter(Boolean)
-    .map(([c,t])=>`<span class="chip ${c}">${t}</span>`).join("");
+    .map(([c,t])=>`<span class="chip ${c}" aria-label="${t}"><span class="ct">${t}</span></span>`).join("");
   let html = `<div class="apanel"><h2>Apps on the phone</h2><div class="chips">${chips}</div>`;
   if(!o.baseline_closed){
     html += `<div class="asub">Waiting for the first app list from the phone. It becomes the approved list.</div>`;
   }
   if(pend.length) html += `<div class="asec"><h3>Awaiting your decision</h3>`
     + pend.map(a=>arow(a,[["approve","Approve"],["deny","Deny"]])).join("")+`</div>`;
-  if(den.length) html += `<div class="asec"><h3>Denied</h3>`
-    + den.map(a=>arow(a,[["approve","Approve instead"]])).join("")+`</div>`;
   if(okk.length) html += `<details class="asec"><summary>Approved list (${okk.length})</summary>`
     + okk.map(a=>arow(a,[["revoke","Revoke"]])).join("")+`</details>`;
+  if(den.length) html += `<details class="asec"><summary>Denied (${den.length})</summary>`
+    + den.map(a=>arow(a,[["approve","Approve instead"]])).join("")+`</details>`;
   if(gaps.length) html += `<details class="asec"${gaps.some(g=>!g.ended_at)?" open":""}><summary>Monitoring gaps (${gaps.length})</summary>`
     + gaps.map(g=>`<div class="arow"><div><div class="aname">${esc(KIND[g.kind]||g.kind)}</div>`
       + `<div class="asub">${esc(new Date(g.started_at).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}))}`
       + ` · ${g.ended_at? "lasted "+esc(dur(g.started_at,g.ended_at)) : "STILL OPEN ("+esc(dur(g.started_at))+" so far)"}`
       + `${g.detail? " · "+esc(g.detail):""}</div></div>`
-      + `<span class="chip ${g.ended_at?"warn":"bad"}">${g.ended_at?"resolved":"open"}</span></div>`).join("")
+      + `<span class="chip ${g.ended_at?"warn":"bad"}"><span class="ct">${g.ended_at?"resolved":"open"}</span></span></div>`).join("")
     + `<div class="asub" style="margin-top:8px">A resolved gap is not proof nothing happened: MDM sees which apps are installed at each check, not what happened in between.</div></details>`;
   html += `<div class="aerr" id="aerr"></div></div>`;
   const wasOpen = [...box.querySelectorAll("details")].map(d=>d.open);   // don't collapse them under the reader
   box.innerHTML = html;
   box.querySelectorAll("details").forEach((d,i)=>{ if(wasOpen[i]) d.open = true; });
+  setTab("navApps", true);
+  const open = gaps.filter(g=>!g.ended_at).length, need = pend.length + open;
+  const bd = $("badgeApps");
+  if(bd){ bd.textContent = need; bd.classList.toggle("hidden", !need); bd.classList.toggle("bad", open>0 || den.length>0 && o.block_ok===false); }
 }
 document.addEventListener("click", async (e)=>{
   const b = e.target.closest(".abtn[data-b]");
@@ -236,7 +236,7 @@ document.addEventListener("click", async (e)=>{
 // (textContent, never HTML) and kept in memory only. If this account is not a partner, or no record exists yet, the panel stays empty.
 const titleCache = new Map();   // record id -> {title, at} (memory only)
 const TITLE_MSG = {
-  none: "Opens only on a device that holds the viewing key",
+  none: "Encrypted",
   "not-recipient": "Not shared with this device",
   legacy: "Opens on Dad's device only",
   auth: "Can't verify this record",
@@ -259,14 +259,13 @@ async function loadTitles(){
   const box = $("onntitles");
   if(!box) return;
   const { data, error } = await sb.from("onn_titles").select("id,received_at,object_name,ciphertext").order("received_at",{ascending:false}).limit(60);
-  if(error || !data || !data.length){ box.replaceChildren(); return; }
+  if(error || !data || !data.length){ box.replaceChildren(); setTab("navTv", false); return; }
+  setTab("navTv", true);
   const keep = new Set(data.map(r=>r.id));
   for(const id of titleCache.keys()) if(!keep.has(id)) titleCache.delete(id);
   const panel = document.createElement("div"); panel.className = "apanel";
-  const h = document.createElement("h2"); h.textContent = "TV: what YouTube TV was playing";
-  const sub = document.createElement("div"); sub.className = "asub";
-  sub.textContent = "Recorded only while the screen was black (YouTube TV video is copy-protected, so no picture can be checked). Kept 30 days. This is what the app says is playing, not what is on screen.";
-  panel.append(h, sub);
+  const h = document.createElement("h2"); h.textContent = "YouTube TV";
+  panel.append(h);
   const list = document.createElement("div"); list.className = "asec";
   panel.append(list);
   for(const r of data){
@@ -297,7 +296,7 @@ async function load(){
   $("cGreen").textContent  = rows.filter(r=>r.verdict==="clear").length;
   if(rows.length){
     const t = new Date(rows[0].flagged_at);
-    $("lastSeen").textContent = "Last activity " + t.toLocaleString([],
+    $("lastSeen").textContent = "Latest " + t.toLocaleString([],
       {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
   }
 
@@ -343,8 +342,7 @@ function card(r, dt, signed){
   if(r.verdict==="clear"){
     const label = devReason(r.reason).startsWith("phone") ? "Phone" : "Browsing";
     return `<div class="card green"><div class="body"><div class="rtop">`
-      + `<span class="time">${time}</span><span class="pill green">${label}</span></div>`
-      + `<div class="where">${where(r)}</div></div></div>`;
+      + `<span class="pill green">${label}</span><span class="where">${where(r)}</span><span class="time">${time}</span></div></div></div>`;
   }
   const red = r.verdict==="flagged";
   const rs = devReason(r.reason);
@@ -359,26 +357,35 @@ function card(r, dt, signed){
                      : (drm?"DRM Video":ext?"Extension":vm?"Virtualization":txt?"Text":sig?"Search":"Suggestive");
   const gcls = {Likely:"g-hi",Possible:"g-mid",Borderline:"g-lo"}[r.grade]||"";
   const grade = r.grade? `<span class="grade ${gcls}">${esc(r.grade)}</span>` : "";
+  const place = net && !(r.url||r.window_title) ? "" : `<span class="where">${where(r)}</span>`;
   const url = r.image_path && signed[r.image_path];
   const img = isEnc(r.image_path)
-    ? `<div class="thumb-enc" data-path="${esc(r.image_path)}" data-flag="${esc(r.flagged_at)}"><b>&#128274; Image is encrypted</b><small>${device ? "Decrypting on this device\u2026" : "Opens only on a device that holds the viewing key"}</small></div>`
+    ? `<div class="thumb-enc" data-path="${esc(r.image_path)}" data-flag="${esc(r.flagged_at)}"><b>&#128274; Encrypted</b><small>${device ? "Decrypting on this device\u2026" : ""}</small></div>`
     : (url? `<img class="thumb" src="${url}" loading="lazy">` : "");
   const detail = esc((rs.split(/—(.+)/)[1]||"").trim());
   const what = phone ? esc(rs.split(/:(.+)/)[1]||"").trim()+" ("+esc(r.app||"iPhone")+", via network)"
-                   : tamper ? esc(rs.split(/:(.+)/)[1]||"").trim()+" — a possible attempt to defeat monitoring."
-                   : ext ? esc(rs.split(/:(.+)/)[1]||"").trim()+" — review whether it's legitimate."
-                   : vm ? esc(rs.split(/:(.+)/)[1]||"").trim()+" — review whether it's legitimate."
+                   : tamper ? esc(rs.split(/:(.+)/)[1]||"").trim()+": possible tampering"
+                   : ext ? esc(rs.split(/:(.+)/)[1]||"").trim()+" (review)"
+                   : vm ? esc(rs.split(/:(.+)/)[1]||"").trim()+" (review)"
                    : net ? esc(rs.replace(/^net-[a-z]+:\s*/, ""))
-                   : txt ? "Explicit text on screen — "+detail
-                   : sig ? "Explicit term in the URL / search — "+detail
-                   : red ? (r.is_nudity? "explicit nudity / exposed body — image saved (encrypted)"
-                                 : "very revealing content — image saved (encrypted)")
-                   : drm ? "Not a content flag — macOS blanks DRM-protected video, so EyeGuard couldn't view it. The title is logged so you can review it yourself."
-                   : esc((r.reason||"").split(":").pop()||"suggestive content");
+                   : txt ? "Explicit text"+(detail? ": "+detail : "")
+                   : sig ? "Explicit search"+(detail? ": "+detail : "")
+                   : red ? ""
+                   : drm ? "Protected video, couldn't be checked. Title logged."
+                   : esc((r.reason||"").split(":").pop()||"suggestive");
   return `<div class="card ${sevCls}">${img}<div class="body"><div class="rtop">`
-    + `<span class="time">${time}</span><span class="pill ${sevCls}">${sevTxt}</span>${grade}`
-    + `</div><div class="where">${where(r)}</div><div class="what">${what}</div></div></div>`;
+    + `<span class="pill ${sevCls}">${sevTxt}</span>${grade}${place}<span class="time">${time}</span>`
+    + `</div>${what? `<div class="what">${what}</div>` : ""}</div></div>`;
 }
+
+// ---------- sections (sidebar on desktop, bottom bar on phones) ----------
+function setTab(id, on){ const t = $(id); if(!t) return; t.classList.toggle("hidden", !on);
+  if(!on && document.body.dataset.view === t.dataset.view) setView("home"); }
+function setView(v){
+  document.body.dataset.view = v;
+  document.querySelectorAll(".nb").forEach(b=>b.classList.toggle("active", b.dataset.view===v));
+}
+document.querySelectorAll(".nb").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
 
 // ---------- filters ----------
 function flt(s){
