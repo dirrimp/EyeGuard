@@ -22,9 +22,10 @@ sha = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()
 print("A1. generator, installer and the G11 report agree (a mismatch = false drift on every deploy)")
 gen = load_module(str(ROOT / "deploy/gen_g11_manifest.py"), "gen_m")
 man = gen.build("deadbeef")
-check("manifest covers the five installed files and both cron lines",
+check("manifest covers the five MDM files, the five Find My files and all three cron lines",
       set(man["items"]) == {"file:eg_report.py", "file:eg-report.sh", "file:poll.py", "file:hook.py", "file:poke_listener.py",
-                            "cron:poller", "cron:poke"})
+                            "file:findmy_watcher.py", "file:findmy_net.py", "file:findmy_init.py", "file:findmy_config.yaml",
+                            "file:findmy_requirements.txt", "cron:poller", "cron:poke", "cron:findmy"})
 check("file hashes are the repo files' sha256", man["items"]["file:poll.py"] == sha((ROOT / "g11/mdm/poll.py").read_bytes()))
 
 t = Path(tempfile.mkdtemp()); mdm = t / "mdm"; hook = t / "hook"; mdm.mkdir(); hook.mkdir()
@@ -81,7 +82,7 @@ check("restoring everything returns to the manifest values", pl.attestation()["i
 check("the report carries hashes only (no file content, no paths, no token)",
       all(v is None or v.startswith("sha256:") for v in base.values()) and "ab" * 32 not in json.dumps(base))
 
-print("A2b. the Find My install is reported too (not yet in the manifest: the cutover adds it)")
+print("A2b. the Find My install is reported too, and the manifest lists it (cutover phase 2b)")
 import re
 fm = t / "fm"; fmdata = t / "fmdata"
 fenv = dict(env, FM_DIR=str(fm), DATA_DIR=str(fmdata), SKIP_VENV="1")
@@ -101,14 +102,18 @@ check("the Find My cron line the installer writes is the template (production pa
       len(fline) == 1 and prod == template and rep["cron:findmy"] == sha(fline[0].encode()), prod)
 check("the Find My line does not disturb the poller or listener cron hashes",
       rep["cron:poller"] != rep["cron:findmy"] and sum("poll.py" in l for l in store.read_text().splitlines()) == 1)
+rep0 = dict(rep)
 (fm / "eyeguard/findmy_watcher.py").write_text("# edited\n")
 check("editing the installed watcher changes its hash", pl.attestation()["items"]["file:findmy_watcher.py"] != rep["file:findmy_watcher.py"])
 (fm / "config.yaml").unlink()
 check("a missing Find My file is reported as null", pl.attestation()["items"]["file:findmy_config.yaml"] is None)
 check("item names and count are accepted by eg_mdm_attest's rules",
       len(rep) <= 50 and all(re.fullmatch(r"(file|cron):[A-Za-z0-9_.-]{1,60}", k) for k in rep))
-check("this change publishes the same manifest items as before (no new item can read as 'missing' yet)",
-      not any("findmy" in k for k in man["items"]))
+check("every Find My item the G11 reports is in the manifest with the same hash (no false drift, none 'missing')",
+      all(k in man["items"] and (k == "cron:findmy" or rep0[k] == man["items"][k]) for k in rep0 if "findmy" in k)
+      and sum("findmy" in k for k in man["items"]) == 6)
+check("the manifest's Find My cron hash is the production line the installer writes",
+      man["items"]["cron:findmy"] == sha(prod.encode()))
 
 print("A3. eg_report.py --attest")
 cdir = tempfile.mkdtemp(); conf = os.path.join(cdir, "c.json")

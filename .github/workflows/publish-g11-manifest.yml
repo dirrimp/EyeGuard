@@ -18,6 +18,12 @@ on:
       - "deploy/g11-poke.cron"
       - "deploy/gen_g11_manifest.py"
       - "deploy/g11_install.sh"
+      # Find My cross-check (the G11 manifest lists these since phase 2b). eyeguard/{__init__,net}.py are shared with the Mac.
+      - "deploy/g11-findmy.cron"
+      - "deploy/g11_findmy_install.sh"
+      - "eyeguard/__init__.py"
+      - "eyeguard/net.py"
+      - "eyeguard/findmy_watcher.py"
 
 jobs:
   publish-g11-manifest:
