@@ -1,15 +1,15 @@
 #!/bin/sh
-# Builds the UNSIGNED phase 3 + media-exempt (0.3.2) APK with raw SDK tools, in Agent IT's network-less, hash-pinned container.
+# Builds the UNSIGNED phase 3 + media-exempt + tamper facts (0.4.0) APK with raw SDK tools, in Agent IT's network-less, hash-pinned container.
 #   inputs : /src (this folder, ro), /sdk (build-tools r34 + platform-34), /pins (pinned ONNX Runtime pieces + the NudeNet model, ro)
 #   output : /out/onn-guard-unsigned.apk and /out/BUILD-PHASE3.txt (every hash)
-# No keystore is ever present: Jonah signs on his Mac. Checks FAIL the build (see the end): exactly two permissions (INTERNET, usage access), exactly two services (the monitor and the media listener), exactly the two
+# No keystore is ever present: Jonah signs on his Mac. Checks FAIL the build (see the end): exactly four permissions (INTERNET, usage access, package list, network state), exactly two services (the monitor and the media listener), exactly the two
 # pinned armeabi-v7a libraries, the pinned model bundled, and NO ONNX Runtime telemetry code anywhere in the result.
 set -eu
 SRC=${SRC:-/src}; SDK=${SDK:-/sdk}; OUT=${OUT:-/out}; PINS=${PINS:-/pins}
 BT=${BT:-$SDK/build-tools/34.0.0}; JAR=${ANDROID_JAR:-$SDK/platforms/android-34/android.jar}
 ORT=${ORT:-$PINS/ort-1.31.1-armeabi-v7a}; MODEL=${MODEL:-$PINS/nudenet-3.4.2/320n.onnx}
 MODEL_SHA=c15d8273adad2d0a92f014cc69ab2d6c311a06777a55545f2c4eb46f51911f0f
-VERSION_NAME=${VERSION_NAME:-0.3.2}; VERSION_CODE=${VERSION_CODE:-7}
+VERSION_NAME=${VERSION_NAME:-0.4.0}; VERSION_CODE=${VERSION_CODE:-8}
 DATE=2026-01-01T00:00:00Z
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 ( cd "$PINS" && sha256sum -c SHA256SUMS ) || { echo "FAIL: pinned inputs do not verify"; exit 1; }
@@ -40,9 +40,10 @@ jar --update --no-manifest --no-compress --date "$DATE" --file "$W/base.apk" -C 
 # ---- checks that FAIL the build
 APK="$OUT/onn-guard-unsigned.apk"
 PERMS=$("$BT/aapt2" dump permissions "$APK" | grep '^uses-permission' || true)
-[ "$(printf '%s\n' "$PERMS" | grep -c .)" = "2" ] && printf '%s' "$PERMS" | grep -q "'android.permission.INTERNET'" \
-  && printf '%s' "$PERMS" | grep -q "'android.permission.PACKAGE_USAGE_STATS'" \
-  || { echo "FAIL: permissions must be exactly INTERNET and PACKAGE_USAGE_STATS; found: $PERMS"; exit 1; }
+[ "$(printf '%s\n' "$PERMS" | grep -c .)" = "4" ] || { echo "FAIL: exactly four permissions are allowed; found: $PERMS"; exit 1; }
+for p in INTERNET PACKAGE_USAGE_STATS QUERY_ALL_PACKAGES ACCESS_NETWORK_STATE; do
+  printf '%s' "$PERMS" | grep -q "'android.permission.$p'" || { echo "FAIL: missing permission $p; found: $PERMS"; exit 1; }
+done
 TREE=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK")
 case "$TREE" in *TelemetryInitializer*|*provider*|*receiver*|*"E: activity"*|*WRITE_SECURE_SETTINGS*) echo "FAIL: unexpected component or permission in the manifest"; exit 1;; esac
 [ "$(printf '%s' "$TREE" | grep -c 'E: service')" = "2" ] || { echo "FAIL: the manifest must declare exactly two services (GuardService, MediaListener)"; exit 1; }
