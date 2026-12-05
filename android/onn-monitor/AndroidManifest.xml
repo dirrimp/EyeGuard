@@ -8,6 +8,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- 0.4.0 (rooted box): the list of installed app names, and whether a VPN is up. See docs/ONN-ROOTED-TAMPER-EVIDENCE.md. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- YouTube TV is made visible to this app by name, so its on-screen events are never hidden by package visibility. -->
     <queries>

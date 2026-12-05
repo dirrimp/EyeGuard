@@ -26,7 +26,7 @@ sqlx = (ROOT / "supabase/onn_media_exempt.sql").read_text()                  # p
 sqlf = (ROOT / "supabase/onn_black_facts.sql").read_text()                  # patches it again with the two black-frame counts
 print("manifest")
 perms = [p.get(A + "name") for p in man.findall("uses-permission")]
-check("exactly two permissions: INTERNET and usage access", perms == ["android.permission.INTERNET", "android.permission.PACKAGE_USAGE_STATS"], str(perms))
+check("exactly four permissions: INTERNET, usage access, package list, network state", perms == ["android.permission." + p for p in ("INTERNET", "PACKAGE_USAGE_STATS", "QUERY_ALL_PACKAGES", "ACCESS_NETWORK_STATE")], str(perms))
 q = man.find("queries")
 check("the only package made visible by name is YouTube TV", q is not None and [(c.tag, c.get(A + "name")) for c in q] == [("package", "com.google.android.youtube.tvunplugged")])
 app = man.find("application")
@@ -40,7 +40,7 @@ check("the media listener requires BIND_NOTIFICATION_LISTENER_SERVICE (only the 
 check("no third component, no receiver, provider or activity", not [c for c in app if c.tag in ("receiver", "provider", "activity", "activity-alias")])
 check("backups off, cleartext off", app.get(A + "allowBackup") == "false" and app.get(A + "usesCleartextTraffic") == "false")
 check("WRITE_SECURE_SETTINGS is not requested and no secure setting is ever written",
-      "WRITE_SECURE_SETTINGS" not in (APP / "AndroidManifest.xml").read_text() and not re.search(r"Settings\.(Secure|Global|System)|putString|putInt", alljava))
+      "WRITE_SECURE_SETTINGS" not in (APP / "AndroidManifest.xml").read_text() and not re.search(r"putString|putInt\(|putLong|putFloat", alljava) and [k for k, v in java.items() if re.search(r"Settings\.(Secure|Global|System)", code(v))] == ["TamperFacts.java"])
 cfg = ET.parse(APP / "res/xml/accessibility_service_config.xml").getroot()
 check("can take screenshots but cannot read window content", cfg.get(A + "canTakeScreenshot") == "true" and cfg.get(A + "canRetrieveWindowContent") == "false")
 check("manifest has no versionName/versionCode (build.sh sets them at link time)", man.get(A + "versionName") is None)
@@ -49,7 +49,7 @@ print("source promises")
 check("one server host, a constant, equal to the Supabase host in config.yaml",
       re.search(r'HOST = "([a-z0-9.]+)"', java["Config.java"]).group(1) ==
       re.search(r"url: https://([a-z0-9.]+)", (ROOT / "config.yaml").read_text()).group(1))
-nontitle = "\n".join(v for k, v in java.items() if k not in ("TitleFacts.java", "MediaFacts.java"))
+nontitle = "\n".join(v for k, v in java.items() if k not in ("TitleFacts.java", "MediaFacts.java", "TamperFacts.java"))
 check("no other URL or host literal in the source (the media-app allowlist in TitleFacts and YouTube TV's package in MediaFacts are package names, checked below)",
       not re.findall(r'"https?://', alljava) and len(re.findall(r'"[a-z0-9-]+(?:\.[a-z0-9-]+){2,}"', nontitle)) == 1)
 check("TitleFacts: only the three media-app packages are read, nothing is logged or sent from it, and text never leaves the class",
@@ -79,7 +79,7 @@ check("usage events are used for nothing else: one reader, activity front/pause 
       [k for k, v in java.items() if "UsageStatsManager" in code(v)] == ["FrontProbe.java"] and "queryUsageStats" not in alljava and "queryAndAggregate" not in alljava
       and not re.search(r"JSONObject|java\.net|Log\.|System\.(out|err)|File", code(java["FrontProbe.java"]) + code(java["FrontTracker.java"]))
       and set(re.findall(r"UsageEvents\.Event\.([A-Z_]+)", java["FrontProbe.java"])) == {"ACTIVITY_RESUMED", "ACTIVITY_PAUSED", "DEVICE_SHUTDOWN", "DEVICE_STARTUP"})
-check("usage access can only be switched on from outside: the app holds no way to grant it", not re.search(r"appops|AppOpsManager|setMode|ACTION_USAGE_ACCESS_SETTINGS", code(alljava)))
+check("usage access can only be switched on from outside: the app holds no way to grant it", not re.search(r"\bappops\b|setMode|setUidMode|ACTION_USAGE_ACCESS_SETTINGS", code(alljava)) and [k for k, v in java.items() if "AppOpsManager" in code(v)] == ["TamperFacts.java"])
 check("the two black-frame counts are integers capped by the black count",
       'o.put("black_front", s.blackFront)' in java["Heartbeat.java"] and 'o.put("black_playing", s.blackPlaying)' in java["Heartbeat.java"]
       and "front && blackFront < black" in java["FrameStats.java"] and "playing && blackPlaying < black" in java["FrameStats.java"])
@@ -96,7 +96,19 @@ check("the connection is HTTPS to Config.HOST and never follows redirects",
       'new URL("https", Config.HOST, Config.PATH)' in java["Heartbeat.java"] and "setInstanceFollowRedirects(false)" in java["Heartbeat.java"])
 check("no logging at all (the token can never reach a log)", not re.search(r"android\.util\.Log|\bLog\.[a-z]\(|System\.(out|err)|printStackTrace", alljava))
 check("no files written", not re.search(r"FileOutputStream|FileWriter|openFileOutput|getSharedPreferences", alljava))
-check("no reflection, shell, dynamic loading or native code", not re.search(r"Runtime\.getRuntime|ProcessBuilder|Class\.forName|DexClassLoader|System\.load", alljava))
+check("no reflection, dynamic loading or native code", not re.search(r"Runtime\.getRuntime|Class\.forName|DexClassLoader|System\.load", alljava))
+tf = code(java["TamperFacts.java"])
+check("the only command is getprop, from one file, with a fixed program path and a name from the source",
+      [k for k, v in java.items() if "ProcessBuilder" in code(v)] == ["TamperFacts.java"] and tf.count("ProcessBuilder(") == 1
+      and 'new ProcessBuilder("/system/bin/getprop", name)' in tf
+      and sorted(re.findall(r"\bprop\(([^)]*)\)", tf)) == sorted(["String name", '"ro.boot.verifiedbootstate"', '"ro.boot.flash.locked"', '"debug.sf.early_gl_phase_offset_ns"']))
+check("tamper facts: the config file is only hashed, never parsed or sent; nothing is logged or written",
+      "sha256(new File(c.getExternalFilesDir(null), Config.FILE))" in tf and "Config.load" not in tf and ".token" not in tf
+      and not re.search(r"Log\.|System\.(out|err)|FileOutputStream|FileWriter", tf))
+check("the tamper report goes only to eg_onn_state on the one host, on its own thread (it cannot delay a beat), and never follows redirects",
+      'PATH = "/rest/v1/rpc/eg_onn_state"' in java["TamperReport.java"] and 'new URL("https", Config.HOST, PATH)' in java["TamperReport.java"]
+      and "setInstanceFollowRedirects(false)" in java["TamperReport.java"]
+      and "net.execute(() -> Heartbeat.send(cfg, info));" in java["GuardService.java"] and "tamper.execute(() -> TamperReport.send(this, cfg));" in java["GuardService.java"])
 check("the frame bitmap is recycled and the buffer closed in a finally block", "finally" in java["GuardService.java"] and "hb.close()" in java["GuardService.java"] and "recycle()" in java["GuardService.java"])
 check("only FlagFrame encodes an image (JPEG), and it BLURS before it encodes; Egf2 may use Base64 only to read a public-key PEM",
       not re.search(r"compress\(|JPEG|encodeToString", "\n".join(re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", v, flags=re.S)) for k, v in java.items() if k not in ("FlagFrame.java", "TitleUploader.java")))
