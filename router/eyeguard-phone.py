@@ -1433,13 +1433,23 @@ class QueryLogCrossCheck:
                 oldest = int(now - min(t for t, _, _ in self._pending)) if self._pending else 0
                 any_entry = int(now - self._any_entry_t) if self._any_entry_t else -1
                 any_read = int(now - self._any_read_at) if self._any_read_at else -1
+                # 2026-12-06: is it the phone's entries that are late, or the whole file?
+                phone_t = max(self._last_log_t.values(), default=0.0)
+                phone_entry = int(now - phone_t) if phone_t else -1
+                phone_held = sum(len(v) for v in self._log.values())
             def f(v):
                 return "never seen" if v < 0 else f"{v}s"
             return (f"diagnostic: {pend} phone queries waiting (oldest {oldest}s); newest log "
-                    f"entry from any device is {f(any_entry)} old; the log file last gained "
-                    f"lines {f(any_read)} ago")
+                    f"entry from any device is {f(any_entry)} old; newest phone entry in the log "
+                    f"is {f(phone_entry)}{'' if phone_entry < 0 else ' old'} ({phone_held} phone entries held); the log file "
+                    f"last gained lines {f(any_read)} ago")
         except Exception:
             return "diagnostic unavailable"
+
+    def oldest_pending(self, now):
+        """Age in seconds of the oldest wire query still waiting for the log (0 if none). Log-only use."""
+        with self._lock:
+            return int(now - min(t for t, _, _ in self._pending)) if self._pending else 0
 
     def record_log(self, ts, client, raw_name):
         d = self._norm(raw_name)
@@ -1527,6 +1537,17 @@ def querylog_watch_loop():
         time.sleep(QUERYLOG_CHECK_SECONDS)
         try:
             res = QUERYLOG_XCHECK.evaluate(time.time())
+            # Log-only early warning (2026-12-06): once per episode, when the oldest wire
+            # query has waited half the allowed lag. Judges nothing, flags nothing; it lets
+            # the next stall be seen while it is happening.
+            _old = QUERYLOG_XCHECK.oldest_pending(time.time())
+            if _old >= QUERYLOG_MAX_LAG // 2 and not res["stalled"]:
+                if "slow" not in alerted:
+                    print(f"[eyeguard-phone] querylog slow (log-only): "
+                          f"{QUERYLOG_XCHECK.diagnostics(time.time())}", flush=True)
+                    alerted.add("slow")
+            else:
+                alerted.discard("slow")
             if res["stalled"]:
                 if "stalled" not in alerted:
                     who = ", ".join(f"{c} (oldest unlogged query {int(a)}s ago)"
