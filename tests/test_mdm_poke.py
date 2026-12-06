@@ -51,6 +51,24 @@ def run(poking):
 check("a phone that never answers is flagged at exactly the same tick either way", run(False) == run(True) and run(True) is not None,
       f"{run(False)} vs {run(True)}")
 
+print("B2. earlier schedule (after 40 s, every 40 s): three wakes before the 150 s threshold, flag moment unchanged")
+def schedule(after, every):
+    s = st(last_activity=0.0, last_home_seen=-500.0, last_wg_seen=0.0); s["last_rx"] = 5
+    pokes, fired_at = [], None
+    for t in range(20, 400, 20):          # the heartbeat loop ticks every 20 s
+        fire, dark_secs, active, _ = phone._evaluate_liveness(s, float(t), False, 5, 150, 40)
+        if phone._should_poke(s, float(t), dark_secs, after, every):
+            pokes.append(t)
+        if fire and fired_at is None: fired_at = t
+    return pokes, fired_at
+old_pokes, old_fire = schedule(75, 45)
+new_pokes, new_fire = schedule(40, 40)
+check("old schedule pokes at 80 and 140 s (second one only 10 s before the flag)", old_pokes[:2] == [80, 140], str(old_pokes))
+check("new schedule pokes at 40, 80 and 120 s", new_pokes[:3] == [40, 80, 120] and all(p < 150 for p in new_pokes[:3]), str(new_pokes))
+check("a phone that never answers is flagged at the same tick as before", new_fire == old_fire and new_fire is not None, f"{old_fire} vs {new_fire}")
+check("no poke after the flag has fired", all(p <= new_fire for p in new_pokes), str(new_pokes))
+check("spacing stays above the G11 listener's 20 s minimum gap", all(b - a >= 40 for a, b in zip(new_pokes, new_pokes[1:])))
+
 print("C. the poke's effect is measurable (answered / not answered), and an answer ends the episode")
 s = st(last_activity=1000.0, poked_at=1080.0)
 check("no follow-up while silent and inside 120 s", phone._poke_followup(s, 1100.0) is None and s["poked_at"] == 1080.0)
