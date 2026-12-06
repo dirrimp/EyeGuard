@@ -1,0 +1,186 @@
+-- EyeGuard Onn, rooted box: tamper facts (docs/ONN-ROOTED-TAMPER-EVIDENCE.md, phase A). Run by Dad BEFORE app 0.4.0 is installed.
+-- ADDS ONLY: a new function the box reports to, two tables, one incident kind and one cron job. It does not touch the heartbeat,
+-- the silence / service-off alerts or anything else. Nothing alerts on a difference until Dad sets the baseline (bottom of this file).
+-- Limit: on a rooted box every fact can be forged. This catches careless or partial tampering, replays and a second sender.
+-- ROLLBACK: select cron.unschedule('eyeguard-onn-tamper'); drop function public.eg_onn_state(text, jsonb);
+
+alter table public.onn_incidents drop constraint if exists onn_incidents_kind_check;
+alter table public.onn_incidents add constraint onn_incidents_kind_check check (kind in (
+  'onn_silent','onn_service_off','onn_blind','onn_black','onn_frozen','onn_gap','onn_drift','onn_outdated','onn_detector',
+  'onn_listener_off','onn_tamper'));
+
+create table if not exists public.onn_tamper (
+  id             int primary key check (id = 1),
+  received_at    timestamptz,
+  facts          jsonb,
+  seq            bigint,
+  boot_count     bigint,
+  uptime_s       bigint,
+  nonces         text[] not null default '{}',
+  adb_since      timestamptz,
+  dev_since      timestamptz,
+  usage_bad      int not null default 0,
+  alerted_sig    text,
+  mailed_at      timestamptz,
+  replay_mail_at timestamptz,
+  missing_alerted boolean not null default false
+);
+insert into public.onn_tamper (id) values (1) on conflict (id) do nothing;
+create table if not exists public.onn_baseline (
+  key    text primary key,
+  value  jsonb not null,
+  set_at timestamptz not null default now()
+);
+alter table public.onn_tamper   enable row level security;
+alter table public.onn_baseline enable row level security;
+revoke all on public.onn_tamper, public.onn_baseline from public, anon, authenticated, service_role;
+
+create or replace function public.eg_onn_esc(t text) returns text language sql immutable as $$
+  select replace(replace(replace(left(coalesce(t, ''), 300), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') $$;
+revoke execute on function public.eg_onn_esc(text) from public, anon, authenticated, service_role;
+
+create or replace function public.eg_onn_state(p_token text, p_info jsonb)
+returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  s public.onn_tamper; b record; cur jsonb; diffs text[] := '{}'; odd text := null; nn text; sig text;
+  n_seq bigint; n_boot bigint; n_up bigint; n_nonce text; added text; removed text; n_adb timestamptz; n_dev timestamptz; n_usage int;
+begin
+  if p_token is null or length(p_token) < 32 or length(p_token) > 256
+     or not exists (select 1 from public.onn_auth where token_sha256 = encode(digest(p_token, 'sha256'), 'hex')) then
+    raise exception 'unauthorized' using errcode = 'PT401';
+  end if;
+  if p_info is null or jsonb_typeof(p_info) <> 'object' or length(p_info::text) > 40000 then
+    raise exception 'bad info' using errcode = 'PT400';
+  end if;
+  select * into s from public.onn_tamper where id = 1 for update;
+  if s.received_at is not null and now() - s.received_at < interval '20 seconds' then
+    return jsonb_build_object('ok', true, 'nonce', s.nonces[1]);
+  end if;
+  n_seq   := case when jsonb_typeof(p_info->'seq') = 'number' then (p_info->>'seq')::numeric::bigint end;
+  n_boot  := case when jsonb_typeof(p_info->'boot_count') = 'number' then (p_info->>'boot_count')::numeric::bigint end;
+  n_up    := case when jsonb_typeof(p_info->'uptime_s') = 'number' then (p_info->>'uptime_s')::numeric::bigint end;
+  n_nonce := coalesce(p_info->>'nonce', '');
+
+  -- replay / second sender. An app restart starts again at seq 1 with no reply code; up to two lost first replies are allowed.
+  if s.received_at is not null then
+    if n_seq is null then odd := 'a report had no sequence number';
+    elsif n_nonce <> '' and not (n_nonce = any (s.nonces)) then odd := 'a report carried an unknown or old reply code (replay, or a second sender)';
+    elsif n_nonce = '' and n_seq > 3 then odd := 'a report carried no reply code';
+    elsif n_boot < s.boot_count then odd := 'the boot counter went backwards';
+    elsif n_boot = s.boot_count and abs((n_up - s.uptime_s) - extract(epoch from now() - s.received_at)) > 180 then
+      odd := 'the box uptime does not match the server clock';
+    end if;
+  end if;
+
+  nn := encode(gen_random_bytes(16), 'hex');
+  n_adb := case when p_info->'adb_enabled' = 'false'::jsonb then null else coalesce(s.adb_since, now()) end;
+  n_dev := case when p_info->'dev_options' = 'false'::jsonb then null else coalesce(s.dev_since, now()) end;
+  n_usage := case when p_info->'usage_ok' = 'true'::jsonb then 0 else s.usage_bad + 1 end;
+
+  if exists (select 1 from public.onn_baseline) then
+    for b in select key, value from public.onn_baseline order by key loop
+      cur := p_info->b.key;
+      if cur is not distinct from b.value then continue; end if;
+      if b.key = 'packages' and jsonb_typeof(cur) = 'array' then
+        select string_agg(x, ', ' order by x) into added from (select jsonb_array_elements_text(cur) except select jsonb_array_elements_text(b.value)) t(x);
+        select string_agg(x, ', ' order by x) into removed from (select jsonb_array_elements_text(b.value) except select jsonb_array_elements_text(cur)) t(x);
+        if added is not null then diffs := diffs || ('apps added or re-enabled: ' || left(added, 600)); end if;
+        if removed is not null then diffs := diffs || ('apps removed or disabled: ' || left(removed, 600)); end if;
+      else
+        diffs := diffs || (b.key || ': expected ' || left(b.value #>> '{}', 100) || ', now ' || coalesce(left(cur #>> '{}', 100), 'not reported'));
+      end if;
+    end loop;
+    if n_adb < now() - interval '60 minutes' then diffs := diffs || 'USB/network debugging has been on for over 60 minutes'::text; end if;
+    if n_dev < now() - interval '60 minutes' then diffs := diffs || 'developer options have been on for over 60 minutes'::text; end if;
+    if n_usage >= 2 then diffs := diffs || 'the monitor lost usage access'::text; end if;
+  end if;
+
+  update public.onn_tamper set received_at = now(), facts = p_info, seq = n_seq, boot_count = n_boot, uptime_s = n_up,
+    nonces = (array_prepend(nn, nonces))[1:4], adb_since = n_adb, dev_since = n_dev, usage_bad = n_usage where id = 1;
+
+  begin   -- a failed email never rejects the report
+    sig := case when cardinality(diffs) > 0 then md5(array_to_string(diffs, '|')) end;
+    if sig is not null and sig is distinct from s.alerted_sig and (s.mailed_at is null or now() - s.mailed_at > interval '10 minutes') then
+      perform public.eg_onn_open('onn_tamper', now(), array_to_string(diffs, '; '));
+      perform public.eg_onn_mail(E'\U0001F6A8 EyeGuard \u2014 the Onn TV box CHANGED',
+        '<p><b>The TV box differs from the setup Dad recorded:</b></p><ul>'
+        || (select string_agg('<li>' || public.eg_onn_esc(x) || '</li>', '') from unnest(diffs) x)
+        || '</ul><p>The box is rooted, so treat an unexplained change as possible tampering.</p>');
+      update public.onn_tamper set alerted_sig = sig, mailed_at = now() where id = 1;
+    elsif sig is null and s.alerted_sig is not null then
+      perform public.eg_onn_close('onn_tamper');
+      perform public.eg_onn_mail(E'\u2705 EyeGuard \u2014 the Onn TV box matches its recorded setup again',
+        '<p>The differences reported earlier are gone. They stay in the incident log.</p>');
+      update public.onn_tamper set alerted_sig = null where id = 1;
+    end if;
+    if odd is not null and (s.replay_mail_at is null or now() - s.replay_mail_at > interval '1 hour') then
+      perform public.eg_onn_open('onn_tamper', now(), odd);
+      perform public.eg_onn_mail(E'\U0001F6A8 EyeGuard \u2014 the Onn TV box sent an inconsistent report',
+        '<p><b>' || public.eg_onn_esc(odd) || '.</b></p><p>A report may have been copied or sent from somewhere else.</p>');
+      update public.onn_tamper set replay_mail_at = now() where id = 1;
+    end if;
+  exception when others then
+    raise warning 'eg_onn_state: % (report kept)', sqlerrm;
+  end;
+  return jsonb_build_object('ok', true, 'nonce', nn);
+end $$;
+revoke execute on function public.eg_onn_state(text, jsonb) from public, anon, authenticated, service_role;
+grant execute on function public.eg_onn_state(text, jsonb) to anon;
+
+-- Heartbeats arriving but no tamper report: the report was removed or blocked (or an older build was put back).
+create or replace function public.eg_check_onn_tamper() returns void
+language plpgsql security definer set search_path = public as $$
+declare s public.onn_tamper; beat timestamptz; since timestamptz; missing boolean;
+begin
+  select * into s from public.onn_tamper where id = 1 for update;
+  select last_beat_at into beat from public.onn_status where id = 1;
+  if beat is null or now() - beat > interval '15 minutes' then return; end if;    -- silence has its own alert
+  since := coalesce(s.received_at,
+           (select min(received_at) from public.onn_beats where app_version !~ '^0\.[123]\.'));   -- a 0.4+ build must report
+  if since is null then return; end if;
+  missing := beat - since > interval '20 minutes';
+  if missing and not s.missing_alerted then
+    perform public.eg_onn_open('onn_tamper', since, 'heartbeats without tamper reports');
+    perform public.eg_onn_mail(E'\U0001F6A8 EyeGuard \u2014 the Onn TV box stopped sending its tamper report',
+      '<p><b>Heartbeats still arrive, but the report on root state, apps and settings does not.</b></p>');
+    update public.onn_tamper set missing_alerted = true where id = 1;
+  elsif s.missing_alerted and not missing then
+    perform public.eg_onn_mail(E'\u2705 EyeGuard \u2014 the Onn tamper report is back', '<p>It is arriving again.</p>');
+    update public.onn_tamper set missing_alerted = false where id = 1;
+    if s.alerted_sig is null then perform public.eg_onn_close('onn_tamper'); end if;
+  end if;
+end $$;
+revoke execute on function public.eg_check_onn_tamper() from public, anon, authenticated, service_role;
+
+-- For Dad only (SQL editor): record the CURRENT report as the expected setup. Run again after an approved change.
+create or replace function public.eg_onn_set_baseline() returns table(key text, value text)
+language plpgsql security definer set search_path = public as $$
+declare f jsonb; at timestamptz;
+begin
+  select t.facts, t.received_at into f, at from public.onn_tamper t where t.id = 1;
+  if f is null or now() - at > interval '15 minutes' then raise exception 'no fresh report from the TV box: nothing recorded'; end if;
+  delete from public.onn_baseline where true;
+  insert into public.onn_baseline (key, value)
+    select e.key, e.value from jsonb_each(f) e
+    where e.key in ('vbstate','flash_locked','sf_offset','magisk','su','apk_sha256','config_sha256','private_dns','vpn','a11y','listener_ok','packages');
+  update public.onn_tamper set alerted_sig = null, mailed_at = null where id = 1;
+  perform public.eg_onn_close('onn_tamper');
+  return query select o.key, case when o.key = 'packages' then jsonb_array_length(o.value) || ' apps' else o.value #>> '{}' end
+               from public.onn_baseline o order by o.key;
+end $$;
+revoke execute on function public.eg_onn_set_baseline() from public, anon, authenticated, service_role;
+
+select cron.unschedule('eyeguard-onn-tamper') where exists (select 1 from cron.job where jobname = 'eyeguard-onn-tamper');
+select cron.schedule('eyeguard-onn-tamper', '* * * * *', $$ select public.eg_check_onn_tamper(); $$);
+
+-- verify (read-only). Expect every column true.
+select
+  has_function_privilege('anon', 'public.eg_onn_state(text, jsonb)', 'execute')               as state_callable_by_anon,
+  not has_function_privilege('anon', 'public.eg_onn_set_baseline()', 'execute')               as baseline_locked_anon,
+  not has_function_privilege('authenticated', 'public.eg_onn_set_baseline()', 'execute')      as baseline_locked_auth,
+  not has_function_privilege('service_role', 'public.eg_onn_set_baseline()', 'execute')       as baseline_locked_service,
+  not has_table_privilege('anon', 'public.onn_tamper', 'select')                              as state_not_anon_readable,
+  (select count(*) = 1 from cron.job where jobname = 'eyeguard-onn-tamper')                   as job_scheduled;
+-- AFTER app 0.4.0 has reported (about 6 minutes after install), and after the apps are final:
+--   select * from public.eg_onn_set_baseline();

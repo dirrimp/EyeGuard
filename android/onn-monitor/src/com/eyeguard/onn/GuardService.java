@@ -33,6 +33,7 @@ public class GuardService extends AccessibilityService {
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();   // frame callbacks, detector, stats, beat snapshots
     private final ExecutorService net = Executors.newSingleThreadExecutor();  // blocking HTTPS
+    private final ExecutorService tamper = Executors.newSingleThreadExecutor(); // tamper facts: its own thread, so it can never hold up a beat
     private final FrameStats stats = new FrameStats();                        // io thread only
     private final TitleFacts titles = new TitleFacts();                       // io thread only; counts, never text
     private final Detector detector = new Detector();                         // io thread only
@@ -144,6 +145,7 @@ public class GuardService extends AccessibilityService {
         // Order matters: the final beat (queued on io by onUnbind) must reach net before net stops accepting work.
         io.execute(detector::close);
         io.execute(net::shutdown);
+        io.execute(tamper::shutdown);
         io.shutdown();
         super.onDestroy();
     }
@@ -324,6 +326,7 @@ public class GuardService extends AccessibilityService {
                     framesFlagged = 0;
                     if (cfg == null) return;                                      // not configured: report nothing
                     net.execute(() -> Heartbeat.send(cfg, info));
+                    tamper.execute(() -> TamperReport.send(this, cfg));
                 } catch (Throwable t) {
                     stats.reset();
                 }
