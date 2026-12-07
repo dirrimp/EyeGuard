@@ -15,6 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 180
+import re
+SKIPPED = re.compile(r"\[skip\]|\bSKIP(PED)?\b|skipping", re.I)
 # The app runs on Python 3.12 (PEP 604 types); an older default python3 fails at import, not at the test.
 PY = next((p for p in (__import__("os").environ.get("EG_PYTHON"), shutil.which("python3.12"), shutil.which("python3.13"), "/opt/homebrew/bin/python3.12") if p and Path(p).exists()), sys.executable)
 
@@ -26,6 +28,8 @@ def git(*a, cwd=ROOT):
 def run_test(wt, t):
     try:
         r = subprocess.run([PY, "-I", t], cwd=wt, capture_output=True, text=True, timeout=LIMIT)
+        if r.returncode == 0 and SKIPPED.search(r.stdout + r.stderr):
+            return "skipped"   # the test guarded itself out (no database, docker, device): it proved nothing
         return r.returncode == 0
     except subprocess.TimeoutExpired:
         return None
@@ -56,11 +60,16 @@ def check(base="origin/main", head="HEAD"):
             else:
                 git("checkout", mb, "--", p, cwd=wt)
         for t in tests:
+            if before[t] == "skipped":
+                out.append(f"{t}: skipped itself here (needs a database, docker or device), so it cannot be judged; run it where it can")
+                continue
             if before[t] is not True:
                 out.append(f"{t}: {'times out' if before[t] is None else 'FAILS'} on the PR itself, so it cannot be judged")
                 continue
             after = run_test(wt, t)
-            if after is True:
+            if after == "skipped":
+                out.append(f"{t}: skipped itself with the change undone (inconclusive)")
+            elif after is True:
                 out.append(f"{t}: still PASSES with the code change undone, so it does not test the change")
             elif after is None:
                 out.append(f"{t}: times out with the change undone (inconclusive)")
