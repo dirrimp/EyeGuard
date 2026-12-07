@@ -329,10 +329,11 @@ function renderFeed(){
   const { rows, signed } = lastFeed;
   const q = ($("q") && $("q").value || "").trim().toLowerCase();
   const terms = q ? q.split(/\s+/) : [];
+  const back = outageEnds(rows);
   const byDay = {}; const order = []; let shown = 0;
   for(const r of rows){
     const dt = new Date(r.flagged_at);
-    const html = card(r, dt, signed);
+    const html = card(r, dt, signed, back.get(r));
     if(terms.length){ const h = hay(r, dt, html); if(!terms.every(t=>h.includes(t))) continue; }
     const day = dt.toLocaleDateString([], {weekday:"long",month:"long",day:"numeric"});
     if(!byDay[day]){ byDay[day]=[]; order.push(day); }
@@ -351,6 +352,27 @@ function renderFeed(){
   hydrateFrames();
 }
 
+// "Phone went dark" flags are raised after about 170 s of silence. The flag itself cannot say whether the phone came back, but the
+// feed can: a later row from the same device is proof the phone was talking again. If that happens within SHORT_OUTAGE_MIN minutes
+// the card is worded as a short outage (and says how long). Nothing is hidden, the card keeps its colour and place, and a dark flag
+// with no later activity inside that window keeps the original wording. Returns Map(row -> whole minutes until the phone was back).
+const SHORT_OUTAGE_MIN = 10;
+const isDark = (r) => devReason(r.reason).startsWith("phone-dark");
+function outageEnds(rows){
+  const out = new Map();
+  rows.forEach((r, i) => {                       // rows are newest first, so "later" rows have a LOWER index
+    if(!isDark(r)) return;
+    const t0 = Date.parse(r.flagged_at);
+    for(let j = i-1; j >= 0; j--){               // nearest later row from the same device that is not itself a dark flag
+      const q = rows[j];
+      if(q.app !== r.app || isDark(q)) continue;
+      const m = (Date.parse(q.flagged_at) - t0) / 60000;
+      if(m > 0 && m <= SHORT_OUTAGE_MIN) out.set(r, Math.max(1, Math.round(m)));
+      break;
+    }
+  });
+  return out;
+}
 function where(r){
   const app = esc(r.app||"an app");
   const loc = r.url||r.window_title;
@@ -360,7 +382,7 @@ function where(r){
 // "jada-" so the server never mistakes them for Jonah's phone. Strip it here
 // so the card renders as a Phone card; the device shows via r.app.
 function devReason(x){ x = x||""; return x.startsWith("jada-") ? x.slice(5) : x; }
-function card(r, dt, signed){
+function card(r, dt, signed, backMin){
   const time = dt.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
   if(r.verdict==="clear"){
     const label = devReason(r.reason).startsWith("phone") ? "Phone" : "Browsing";
@@ -380,13 +402,15 @@ function card(r, dt, signed){
                      : (drm?"DRM Video":ext?"Extension":vm?"Virtualization":txt?"Text":sig?"Search":"Suggestive");
   const gcls = {Likely:"g-hi",Possible:"g-mid",Borderline:"g-lo"}[r.grade]||"";
   const grade = r.grade? `<span class="grade ${gcls}">${esc(r.grade)}</span>` : "";
-  const place = net && !(r.url||r.window_title) ? "" : `<span class="where">${where(r)}</span>`;
+  const shortOut = phone && isDark(r) && backMin != null;
+  const place = net && !(r.url||r.window_title) ? "" : `<span class="where">${shortOut ? esc(r.app||"iPhone")+" \u2014 short outage" : where(r)}</span>`;
   const url = r.image_path && signed[r.image_path];
   const img = isEnc(r.image_path)
     ? `<div class="thumb-enc" data-path="${esc(r.image_path)}" data-flag="${esc(r.flagged_at)}"><b>&#128274; Encrypted</b><small>${device ? "Decrypting on this device\u2026" : ""}</small></div>`
     : (url? `<img class="thumb" src="${url}" loading="lazy">` : "");
   const detail = esc((rs.split(/—(.+)/)[1]||"").trim());
-  const what = phone ? esc(rs.split(/:(.+)/)[1]||"").trim()+" ("+esc(r.app||"iPhone")+", via network)"
+  const what = shortOut ? "Short outage: silent for "+esc((rs.match(/silent for (\d+)s/)||[])[1]||"?")+"s, then active again "+esc(backMin)+" min later ("+esc(r.app||"iPhone")+", via network)"
+                   : phone ? esc(rs.split(/:(.+)/)[1]||"").trim()+" ("+esc(r.app||"iPhone")+", via network)"
                    : tamper ? esc(rs.split(/:(.+)/)[1]||"").trim()+": possible tampering"
                    : ext ? esc(rs.split(/:(.+)/)[1]||"").trim()+" (review)"
                    : vm ? esc(rs.split(/:(.+)/)[1]||"").trim()+" (review)"
@@ -396,7 +420,7 @@ function card(r, dt, signed){
                    : red ? ""
                    : drm ? "Protected video, couldn't be checked. Title logged."
                    : esc((r.reason||"").split(":").pop()||"suggestive");
-  return `<div class="card ${sevCls}">${img}<div class="body"><div class="rtop">`
+  return `<div class="card ${sevCls}"${shortOut ? ` title="${esc(rs)}"` : ""}>${img}<div class="body"><div class="rtop">`
     + `<span class="pill ${sevCls}">${sevTxt}</span>${grade}${place}<span class="time">${time}</span>`
     + `</div>${what? `<div class="what">${what}</div>` : ""}</div></div>`;
 }

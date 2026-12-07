@@ -64,5 +64,25 @@ const rows = [
   check("blank search shows everything", n(s5) === 5 && s5.els.qcount.textContent === "");
   check("the count line says how many were searched", /^4 of 5 entries match \(searching the latest 5\)/.test(s1.els.qcount.textContent), s1.els.qcount.textContent);
   check("no script errors while searching", [s1, s2, s3, s4, s5].every((r) => r.errors.length === 0));
+  // --- short outage wording (dark flag + proof the phone was talking again soon after) ---
+  const dark = (t, app, pre = "") => ({ verdict: "flagged", flagged_at: t, reason: pre + "phone-dark: silent for 168s (VPN off / phone off / no signal)", app, url: null, window_title: "phone went dark", grade: "Likely" });
+  const act = (t, app, pre = "") => ({ verdict: "clear", flagged_at: t, reason: pre + "phone: browsing", app });
+  const d = await run([
+    act("2026-12-06T18:20:00+00:00", "Jada's iPhone", "jada-"),                 // 4 min after the first dark flag below
+    dark("2026-12-06T18:16:00+00:00", "Jada's iPhone", "jada-"),
+    dark("2026-12-06T12:00:00+00:00", "iPhone"),                                // nothing later from this device inside 10 min
+    act("2026-12-06T12:40:00+00:00", "iPhone"),                                 // 40 min later: NOT a short outage
+    dark("2026-12-06T09:00:00+00:00", "Other phone"),                           // another device's activity must not count
+    act("2026-12-06T09:03:00+00:00", "iPhone"),
+  ].sort((x, y) => Date.parse(y.flagged_at) - Date.parse(x.flagged_at)));
+  const cards = d.feed.split('<div class="card ').slice(1);
+  const jada = cards.find((c) => /Jada&#39;s iPhone|Jada's iPhone/.test(c) && /silent for 168s/.test(c)) || "";
+  check("a dark flag followed by activity 4 min later reads as a short outage and says how long", /Short outage: silent for 168s, then active again 4 min later/.test(jada) && /short outage<\/span>/.test(jada), jada.slice(0, 300));
+  check("...it keeps its red colour and the original reason stays on hover", /^red"/.test(jada) && /title="[^"]*VPN off \/ phone off/.test(jada), jada.slice(0, 120));
+  const longer = cards.filter((c) => /VPN off \/ phone off \/ no signal\) \(iPhone, via network\)/.test(c));
+  check("a dark flag whose phone came back only 40 min later keeps the original wording", longer.length >= 1 && !longer.some((c) => /Short outage/.test(c)));
+  const other = cards.find((c) => /Other phone/.test(c)) || "";
+  check("another device's activity does not turn a dark flag into a short outage", /VPN off/.test(other) && !/Short outage/.test(other), other.slice(0, 200));
+  check("no script errors with dark flags", d.errors.length === 0, d.errors.join("|").slice(0, 160));
   console.log(fails ? `\nFAILED: ${fails}` : "\nALL OK"); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error("harness error:", e); process.exit(1); });
