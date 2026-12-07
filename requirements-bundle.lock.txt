@@ -8,11 +8,11 @@
 # fresh Python 3.12 venv, then `pip freeze`. Re-scan after any change:
 #   osv-scanner scan source -L requirements.txt:requirements-bundle.lock.txt
 # Every pin was released >= 7 days before it was chosen.
-# KNOWN OPEN: certifi 2026.6.17 has 2 advisories (PYSEC-2026-4320 /
-# GHSA-6q48-6c7w-9gw2); fixed in 2026.10.19 (released 2026-10-20). Bump on or
-# after 2026-10-27.
+# certifi 2026.10.19 (2026-12-06): fixes PYSEC-2026-4320 / GHSA-6q48-6c7w-9gw2
+# that 2026.6.17 carried; osv-scanner reports no issues for it. Takes effect on
+# the Mac only when the bundle is rebuilt and deployed.
 annotated-types==0.8.0
-certifi==2026.6.17
+certifi==2026.10.19
 cffi==2.1.1
 charset-normalizer==3.4.7
 cryptography==50.0.1
