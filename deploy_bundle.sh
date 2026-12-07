@@ -15,7 +15,7 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 [ -d "$SRC" ] || { echo "No bundled app at $SRC — run build_bundled_app.sh first." >&2; exit 1; }
 
 echo "==> Stopping the current agent"
-launchctl unload "$PLIST" 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 pkill -f "m eyeguard.menubar" 2>/dev/null || true
 sleep 1
 
@@ -24,36 +24,19 @@ sudo rm -rf "$DST"
 sudo cp -R "$SRC" "$DST"
 sudo chown -R "$(id -un)":staff "$DST" 2>/dev/null || true
 
-echo "==> Pointing the login agent at the bundled app"
-mkdir -p "$RUNTIME/logs"
-cat > "$PLIST" <<PLIST_EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>            <string>$LABEL</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$EXE</string>
-    </array>
-    <key>WorkingDirectory</key> <string>$RUNTIME</string>
-    <key>RunAtLoad</key>        <true/>
-    <key>KeepAlive</key>        <true/>
-    <key>StandardOutPath</key>  <string>$RUNTIME/logs/agent.out.log</string>
-    <key>StandardErrorPath</key><string>$RUNTIME/logs/agent.err.log</string>
-    <key>ProcessType</key>      <string>Interactive</string>
-</dict>
-</plist>
-PLIST_EOF
-
-launchctl unload "$PLIST" 2>/dev/null || true
-launchctl load -w "$PLIST"
+# 2026-12-06: this script used to WRITE a new ~/Library/LaunchAgents/com.eyeguard.monitor.plist that ran
+# `eyeguard.menubar` from the old ~/Library/Application Support/EyeGuard folder. The live agent is the root-owned
+# /Library/LaunchAgents/com.eyeguard.monitor.plist (run_agent.py from /Library/Application Support/EyeGuard), so that
+# user copy shadowed it, found no code and left the Mac unmonitored until it was removed. We now only swap the app and
+# restart the existing agent.
+[ -f /Library/LaunchAgents/com.eyeguard.monitor.plist ] || { echo "Missing /Library/LaunchAgents/com.eyeguard.monitor.plist - not touching launch config." >&2; exit 1; }
+[ ! -f "$PLIST" ] || { echo "WARNING: $PLIST exists and would shadow the real agent. Move it away first." >&2; exit 1; }
+launchctl bootstrap "gui/$(id -u)" /Library/LaunchAgents/com.eyeguard.monitor.plist 2>/dev/null || launchctl kickstart -k "gui/$(id -u)/$LABEL"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
   -f "$DST" 2>/dev/null || true
 
 # Clean up the staging copy and the old lightweight app shell to save ~1GB.
-rm -rf "$SRC" "$RUNTIME/EyeGuard.app"
+rm -rf "$SRC"
 
 echo
 echo "Done — EyeGuard now runs from its own embedded Python (self-contained)."
