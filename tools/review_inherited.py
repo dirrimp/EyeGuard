@@ -59,6 +59,28 @@ def added_lines(diff):
     return out
 
 
+def added_text(diff, keep):
+    """{path: [(new line number, text)]} for added lines of the kept paths."""
+    out, path, n = {}, None, 0
+    for line in diff.splitlines():
+        m = re.match(r"^\+\+\+ b/(.+)$", line)
+        if m:
+            path = m.group(1) if m.group(1) in keep else None
+            if path: out.setdefault(path, [])
+            continue
+        m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
+        if m:
+            n = int(m.group(1)); continue
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+"):
+            if path: out[path].append((n, line[1:]))
+            n += 1
+        elif line.startswith(" "):
+            n += 1
+    return out
+
+
 def _is_shell(p):
     f = ROOT / p
     if p.endswith((".sh", ".init")):
@@ -116,22 +138,72 @@ def shellcheck(paths, off, root):
     return [("shellcheck/SC%d" % h["code"], h["file"], h["line"], h["message"][:160]) for h in res if "SC%d" % h["code"] not in off]
 
 
+def gitleaks(add_text, off, root):
+    """Secrets in the ADDED text only (per file), redacted: the secret itself is never printed."""
+    gl = _bin("EG_GITLEAKS", "/opt/homebrew/bin/gitleaks", "gitleaks")
+    if not gl:
+        return None
+    out = []
+    for path, lines in add_text.items():
+        if not lines:
+            continue
+        r = subprocess.run([gl, "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", "-", "--exit-code", "0"],
+                           input="\n".join(t for _, t in lines), cwd=root, capture_output=True, text=True, timeout=120)
+        try:
+            res = json.loads(r.stdout or "[]")
+        except json.JSONDecodeError:
+            raise RuntimeError("gitleaks returned no JSON: " + r.stderr[:120])
+        for h in res:
+            rid = h.get("RuleID", "secret")
+            if rid in off:
+                continue
+            i = max(1, int(h.get("StartLine", 1))) - 1
+            n = lines[min(i, len(lines) - 1)][0]
+            out.append(("gitleaks/" + rid, path, n, "possible secret (value withheld)"))
+    return out
+
+
+MANIFEST = re.compile(r"(^|/)(requirements[\w.-]*\.txt|[\w.-]*\.lock(\.txt)?|poetry\.lock|Pipfile\.lock|package-lock\.json|build\.gradle(\.kts)?)$")
+
+
+def osv(paths, off, root):
+    """Known vulnerabilities in any dependency manifest the PR changes (OSV-Scanner, offline database cache if present)."""
+    ov = _bin("EG_OSV", "/opt/homebrew/bin/osv-scanner", "osv-scanner")
+    if not ov:
+        return None
+    out = []
+    for p in [p for p in paths if MANIFEST.search(p) and (root / p).is_file()]:
+        r = subprocess.run([ov, "scan", "source", "--format", "json", "-L", p], cwd=root, capture_output=True, text=True, timeout=300)
+        try:
+            res = json.loads(r.stdout or "{}")
+        except json.JSONDecodeError:
+            raise RuntimeError("osv-scanner returned no JSON: " + r.stderr[:120])
+        for src in res.get("results") or []:
+            for pk in src.get("packages") or []:
+                name = pk.get("package", {}).get("name"); ver = pk.get("package", {}).get("version")
+                ids = sorted({v.get("id") for v in pk.get("vulnerabilities") or []} - off)
+                if ids:
+                    out.append(("osv/" + ids[0], p, 0, f"{name} {ver}: {len(ids)} known vulnerabilities ({', '.join(ids[:4])})"))
+    return out
+
+
 def run(diff, root=ROOT, allowed=None):
     """-> (hits [(rule, path, line, message)], notes [str]) for lines the diff adds. `allowed` = the paths the
     review may read (review_context drops denylisted/ignored ones first: EG-PRIV-01)."""
     off, pin = _conf()
     add = {p: s for p, s in added_lines(diff).items() if s and (allowed is None or p in allowed) and not p.startswith("tests/")}   # tests plant patterns on purpose
     notes, hits = [], []
-    for name, fn in (("opengrep", opengrep), ("shellcheck", shellcheck)):
+    texts = added_text(diff, add)
+    for name, fn in (("opengrep", opengrep), ("shellcheck", shellcheck), ("gitleaks", None), ("osv-scanner", osv)):
         try:
-            got = fn(list(add), off, root)
+            got = gitleaks(texts, off, root) if name == "gitleaks" else fn(list(add), off, root)
         except Exception as e:   # a failed run is reported as FAILED, never silently as "none"
             notes.append(f"{name}: FAILED ({str(e)[:120]})")
             continue
         if got is None:
             notes.append(f"{name}: not installed here, skipped")
             continue
-        hits += [h for h in got if h[2] in add.get(h[1], ())]
+        hits += [h for h in got if h[2] in add.get(h[1], ()) or h[0].startswith("osv/")]
     if pin:
         notes.append(f"opengrep rules pinned at {pin}")
     return hits, notes

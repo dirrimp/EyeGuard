@@ -12,9 +12,12 @@ Load `.review/rules.md` and `.review/context.md`. List every rule whose scope th
 Return PASS or a list of `RULE-ID: concrete risk`. Revise the plan until no blockers remain.
 
 ## 2. Build the input
-`python3 tools/review_context.py origin/main` -> changed files, mechanical pre-pass hits, inherited checks
+`python3 tools/review_context.py origin/main --pr N` -> changed files, coverage-sensitive lines and the PR's coverage label (EG-COV-07), mechanical pre-pass hits, inherited checks
 (Opengrep community rules and ShellCheck, run locally; see `.review/inherited.txt`), callers of every changed symbol.
 Withheld (denylisted) paths show by name only. A FAILED or skipped inherited tool is said in the output, never hidden.
+
+Also `python3 tools/review_testcheck.py origin/main`: tests that still pass with the change undone are a finding.
+An hourly report may already exist in ~/.claude/dashboard/reports/review-pr<N>-<sha>.md.
 
 ## 3. Five passes, each run TWICE (cheap model, in parallel)
 (a) correctness, (b) security and secrets, (c) rules.md, (d) operations: deploy survival, TCC, rollback, alerting,
@@ -34,6 +37,9 @@ Ask the reader to react 👍/👎 to the PR or reply "F2 wrong" / "F2 good". The
 `python3 tools/review_feedback.py record <PR> findings.json` (id, rule, path, line, severity, text).
 After merge or close: `python3 tools/review_feedback.py harvest` turns reactions, replies and later commits that
 changed the flagged lines into feedback.jsonl verdicts. The reviewer never blocks a merge (Jonah, 2026-12-06).
+
+## Changing the reviewer
+Run `python3 tools/review_bench.py` before and after. The automatic score must not drop and noise must not rise without a reason in the PR.
 
 ## Rules for this skill
 - Never edit `.review/rules.md` from a review run; propose changes in a PR.

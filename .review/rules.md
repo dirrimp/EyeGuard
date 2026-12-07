@@ -51,6 +51,14 @@ A column or function referenced by Python/SQL exists in an earlier file.
 Why: 47cc84b (a column that never actually landed); aff54ff (round(double precision, integer) does not exist); verify_pr94_applied.sql.
 Check: for each new column/function, grep earlier supabase/*.sql for its definition; run the `-- verify` query in the PR body.
 
+
+### EG-COV-07 · major · scope: config.yaml, supabase/**, eyeguard/**, router/**, g11/**, android/**
+A change to what gets caught or who hears about it says so: the PR body carries "⚠️ REDUCES COVERAGE" or
+"Coverage untouched: <why>". Coverage-sensitive = detection config, alert timing/gating/recipients in SQL,
+exemption/allow/low-risk/suppress/threshold/grace/debounce/delay/recipient logic, or a removed alert send.
+Why: the label depended on the author (#196, #203, #219 were labelled by hand). Pre-pass: tools/review_coverage.py;
+with `--pr N` a missing label is a major finding. Advisory, never blocking.
+Check: the coverage section of the review input lists every sensitive line; the PR body states the label.
 ## Security and privacy
 
 ### EG-PRIV-01 · blocker · scope: .review/**, tools/**, the review agent itself

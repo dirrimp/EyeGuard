@@ -235,6 +235,21 @@ def build(diff):
     out += ["## Mechanical pre-pass"]
     hits = mechanical(files)
     out += [f"- **{s}** {r} `{p}`: {m}  `{l}`" for r, s, p, l, m in hits] or ["- none"]
+    import review_coverage as rcov
+    cov = rcov.sensitive(diff, set(files))
+    body = PR_BODY
+    out += ["", "## Coverage-sensitive changes (EG-COV-07)"]
+    if cov:
+        state = ("labelled in the PR body" if rcov.labelled(body) else
+                 "PR body NOT checked (run with --pr N)" if body is None else
+                 "MISSING: the PR body must say \"⚠️ REDUCES COVERAGE\" or \"Coverage untouched: <why>\"")
+        out += [f"- {len(cov)} line(s) change what is caught or who hears about it; label: {state}"]
+        out += [f"  - `{p}:{n}` {sg} {why}: `{t}`" for p, sg, n, t, why in cov[:25]]
+        if body is not None and not rcov.labelled(body):
+            hits.append(("EG-COV-07", "major", "PR body", "no coverage statement", "coverage-sensitive change without a coverage label"))
+            out.insert(out.index("## Mechanical pre-pass") + 1, "- **major** EG-COV-07 `PR body`: coverage-sensitive change without \"REDUCES COVERAGE\" or \"Coverage untouched: why\"")
+    else:
+        out += ["- none"]
     out += ["", "## Inherited checks (Opengrep community rules, ShellCheck; advisory, never blocking)"]
     try:
         import review_inherited
@@ -252,8 +267,16 @@ def build(diff):
     return "\n".join(out) + "\n", hits
 
 
+PR_BODY = None   # set by --pr N (read with gh) or --pr-body FILE
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
+    if "--pr" in a:
+        i = a.index("--pr"); n = a[i + 1]; del a[i:i + 2]
+        PR_BODY = subprocess.run(["gh", "pr", "view", n, "--json", "body", "-q", ".body"], cwd=ROOT, capture_output=True, text=True).stdout
+    if "--pr-body" in a:
+        i = a.index("--pr-body"); PR_BODY = Path(a[i + 1]).read_text(); del a[i:i + 2]
     if a[:1] == ["--diff-file"]:
         diff = Path(a[1]).read_text()
     else:
