@@ -38,6 +38,10 @@ Ask the reader to react 👍/👎 to the PR or reply "F2 wrong" / "F2 good". The
 After merge or close: `python3 tools/review_feedback.py harvest` turns reactions, replies and later commits that
 changed the flagged lines into feedback.jsonl verdicts. The reviewer never blocks a merge (Jonah, 2026-12-06).
 
+## 6. Act on it (every author)
+Follow `.review/PROTOCOL.md`: every finding fixed or explained in the PR body's `## Review agent` section,
+blockers fixed before Dad is asked, and the hand-off says "review agent: all findings fixed or explained".
+
 ## Changing the reviewer
 Run `python3 tools/review_bench.py` before and after. The automatic score must not drop and noise must not rise without a reason in the PR.
 
