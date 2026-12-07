@@ -133,6 +133,7 @@ Processes a monitor starts (tcpdump, curl, logread) die with it: a SIGTERM handl
 sweeps orphans that match only its own command shapes. Router installers use commands the router has (no `pkill`).
 Why: #109 (installer `pkill` absent on the router; 10-15 orphaned captures per restart), #136 (no SIGTERM handler).
 Check: new subprocess.Popen in router code is registered for cleanup; grep router installers for `pkill`.
+Pre-pass (phase 3, 2026-12-06): `pkill` in a router installer or init script, and a new subprocess.Popen in router/ Python whose file has no SIGTERM handler, are flagged (major). Replay: catches all three original escapes (8b1ec27, d4bc435, 0ac5d1e), 0 hits on the 25 most recent merged PRs.
 
 ## Tests
 

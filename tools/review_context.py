@@ -175,12 +175,32 @@ def unsafe_state_write(path, added):
     return w
 
 
+_ROUTER_INSTALL = re.compile(r"^(router/.*\.(sh|init)|deploy/[^/]*(router|phone|dnsnet)[^/]*\.sh)$")
+
+
+def router_cleanup(path, added):
+    """EG-OPS-07: (a) `pkill` in a router installer or init script (BusyBox on the router has none, so the
+    cleanup fails silently: #109); (b) a new subprocess.Popen in router/ Python whose file has no SIGTERM
+    handler, so its children outlive a restart (#136)."""
+    out = []
+    if _ROUTER_INSTALL.match(path):
+        out += [("installer uses pkill (not on the router's BusyBox)", l) for l in added
+                if re.search(r"\bpkill\b", l) and not l.lstrip().startswith("#")]
+    if path.startswith("router/") and path.endswith(".py"):
+        pop = [l for l in added if "subprocess.Popen(" in l and not l.lstrip().startswith("#")]
+        if pop and "signal.SIGTERM" not in "\n".join(added) + _head_text(path):
+            out += [("child process started with no SIGTERM handler to stop it", l) for l in pop]
+    return out
+
+
 def mechanical(files):
     hits = []
     for path, added in files.items():
         for name in anon_unhandled(path, added):
             hits.append(("EG-SEC-02", "major", path, f"function {name}",
                          "new RPC without `revoke ... from anon` (or a reasoned `grant ... to anon`)"))
+        for why, l in router_cleanup(path, added)[:3]:
+            hits.append(("EG-OPS-07", "major", path, l.strip()[:140], why + "; stop children on SIGTERM, sweep only own orphans"))
         for l in unsafe_state_write(path, added)[:3]:
             hits.append(("EG-OPS-06", "major", path, l.strip()[:140],
                          "state write without fsync; use write-temp/fsync/rename and keep a last good copy"))
