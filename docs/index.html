@@ -44,6 +44,10 @@ body[data-view="tv"] #v-tv{display:block;}
 .fbtn{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--ink);
   background:var(--card);border:1.5px solid var(--line);border-radius:999px;padding:8px 16px;cursor:pointer;}
 .fbtn b{font-size:15px;font-weight:700;}
+.searchrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 6px;}
+.searchrow input{flex:1 1 260px;min-width:0;font:inherit;font-size:14px;color:var(--ink);background:var(--card);border:1.5px solid var(--line);border-radius:999px;padding:8px 16px;}
+.searchrow input:focus{outline:none;border-color:var(--blue);}
+.qcount{font-size:12.5px;color:var(--muted,#667);}
 .fbtn.red b{color:var(--red);}.fbtn.yellow b{color:var(--yellowtxt);}.fbtn.green b{color:var(--green);}
 .fbtn:hover{border-color:var(--blue);}
 .fbtn.active{color:#fff;background:var(--blue);border-color:var(--blue);}
@@ -196,6 +200,10 @@ details.asec>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--m
         <button class="fbtn yellow" data-sev="yellow"><b id="cYellow">0</b>Suggestive</button>
         <button class="fbtn green" data-sev="green"><b id="cGreen">0</b>Browsing</button>
         <span class="seen" id="lastSeen"></span>
+      </div>
+      <div class="searchrow">
+        <input id="q" type="search" placeholder="Search the log: app, site, words, date" aria-label="Search the log" autocomplete="off" spellcheck="false">
+        <span class="qcount" id="qcount" role="status"></span>
       </div>
       <div class="feed" id="feed"></div>
     </section>
