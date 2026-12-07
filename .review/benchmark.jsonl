@@ -1,0 +1,21 @@
+{"id":"B01","kind":"auto","commit":"8b1ec27","expect":"EG-OPS-07","why":"router installer used pkill (BusyBox has none); fixed in #109"}
+{"id":"B02","kind":"auto","commit":"d4bc435","expect":"EG-OPS-07","why":"second installer copied the pkill cleanup; fixed in #109"}
+{"id":"B03","kind":"auto","commit":"0ac5d1e","expect":"EG-OPS-07","why":"tcpdump child with no SIGTERM handler; fixed in #136"}
+{"id":"B04","kind":"auto","commit":"64160fd","expect":"EG-SEC-02","why":"#108: new DB function still callable with the public key; fixed in #112"}
+{"id":"B05","kind":"auto","commit":"f042764","expect":"EG-SEC-02","why":"#110: new DB function (sends email) callable with the public key; fixed in #112"}
+{"id":"B06","kind":"auto","commit":"96fa9b0","expect":"EG-OPS-06","why":"#114: G11 poller state file wiped on a full disk; fixed in #120"}
+{"id":"B07","kind":"auto","commit":"a8a0181","expect":"EG-COV-07","why":"#196: FreeTube added to the low-risk list (reduces coverage)"}
+{"id":"B08","kind":"auto","commit":"0cc0be3","expect":"EG-COV-07","why":"#203: deploy deferred while asleep (delay = reduces coverage)"}
+{"id":"B09","kind":"auto","commit":"d1e7c37","expect":"EG-COV-07","why":"#219: alert recipient removed (reduces coverage)"}
+{"id":"J01","kind":"judgment","pr":181,"expect":"checklist: Real device, not the model of it","why":"appending to the accessibility list unbound the monitor on the real box"}
+{"id":"J02","kind":"judgment","pr":190,"expect":"checklist: Operator steps","why":"setup told to run from the home copy, not the installed tree"}
+{"id":"J03","kind":"judgment","pr":197,"expect":"checklist: Same signal for both directions","why":"unreachable judged by app-list age; reachable/unreachable flapped"}
+{"id":"J04","kind":"judgment","pr":196,"expect":"checklist: Every client of a covered service","why":"FreeTube never matched the YouTube low-risk entry"}
+{"id":"J05","kind":"judgment","pr":195,"expect":"checklist: Evidence in timing alerts","why":"router stall alert had no numbers to tell batching from a stop"}
+{"id":"J06","kind":"judgment","pr":194,"expect":"checklist: Credential lifetime","why":"Find My death left no last-good-cycle or session-age line"}
+{"id":"J07","kind":"judgment","pr":199,"expect":"checklist: Schema with the code","why":"new incident kind not allowed by the constraint"}
+{"id":"J08","kind":"judgment","pr":201,"expect":"checklist: Build environment","why":"non-ASCII test literals broke the LC_ALL=C build"}
+{"id":"J09","kind":"judgment","pr":202,"expect":"checklist: Wording hooks","why":"battery inference missed the slow unreachable email"}
+{"id":"J10","kind":"judgment","pr":203,"expect":"checklist: Sleep and DarkWake","why":"deploy restarted the monitor in a maintenance DarkWake"}
+{"id":"J11","kind":"judgment","pr":208,"expect":"checklist: Real device, not the model of it","why":"foreground app taken from any accessibility event"}
+{"id":"J12","kind":"judgment","pr":209,"expect":"checklist: Real device, not the model of it","why":"second guess at device events without a read-only check"}

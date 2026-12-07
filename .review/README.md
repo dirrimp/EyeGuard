@@ -24,3 +24,10 @@ What commercial reviewers (Greptile, CodeRabbit, Cursor Bugbot, PR-Agent) do, re
 - **Bug checklist:** `checklist.md` = the general categories these tools ask about, plus EyeGuard's own from the 18 logged misses. Pass (e) reads it.
 - **Learning from what people do (Greptile/CodeRabbit), measured as resolution rate (Bugbot):** `tools/review_feedback.py record` saves a review's numbered findings; `harvest` (after merge or close) turns 👍/👎 on the PR, replies like "F2 wrong", and later commits that changed the flagged lines into feedback.jsonl verdicts; `rate` (also in `review_learn.py report`) shows how often each rule's comments were worth making.
 Still comment-only: none of this can block a merge.
+
+## Coverage, benchmark, test check, scanners, every PR (2026-12-07)
+- **EG-COV-07 coverage check:** `tools/review_coverage.py` lists every added or removed line that changes what is caught or who is told; `review_context.py --pr N` checks the PR body for "REDUCES COVERAGE" or "Coverage untouched: why".
+- **Benchmark:** `tools/review_bench.py` scores the reviewer on real past bugs (`benchmark.jsonl`): 9 automatic cases (today 9/9) plus 12 judgment cases from logged misses, and noise on the 10 newest merges (today 1). Run it before and after any reviewer change; the score must not drop. Add a case for every new escape.
+- **Test check:** `tools/review_testcheck.py` re-runs the PR's Python tests with the code change undone (Python 3.12); a test that still passes does not test the change.
+- **Secrets and packages:** the inherited layer also runs gitleaks on added lines (value never printed) and OSV-Scanner on changed dependency files. OSV sends package names and versions (not code) to osv.dev.
+- **Every PR:** an hourly job on Jonah's Mac (outside this repo) runs the automatic layers on each open PR whose head changed and leaves a report for Sauron. Reviewer code comes from main; PR tests run only for collaborators; it never posts.

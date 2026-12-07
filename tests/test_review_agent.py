@@ -106,6 +106,15 @@ check("inherited: hits never change the review's exit code",
       all(h[1] != "blocker" for h in rc.mechanical(rc.split_diff(diff("deploy/zz.sh", "rm -rf $1/*"))[0])))
 check("feedback: a reply 'F2 wrong' is a rejection", rf.BAD.search("F2 wrong, that path is test-only") is not None)
 check("feedback: a reply 'F1 good catch' is an acceptance", rf.GOOD.search("F1 good catch") is not None and rf.BAD.search("F1 good catch") is None)
+# EG-COV-07 coverage check (2026-12-07)
+import review_coverage as cv
+check("EG-COV-07 a low-risk list change is coverage-sensitive", bool(cv.sensitive(diff("eyeguard/context.py", "LOW_RISK_APPS.append('freetube')"))))
+check("EG-COV-07 an alert interval in SQL is coverage-sensitive", bool(cv.sensitive(diff("supabase/zz.sql", "  and last_seen < now() - interval '10 minutes'"))))
+check("EG-COV-07 a removed alert send is coverage-sensitive",
+      bool(cv.sensitive("--- a/eyeguard/x.py\n+++ b/eyeguard/x.py\n@@ -1,2 +1 @@\n keep\n-    report_flag(frame)\n")))
+check("EG-COV-07 an ordinary change is not", not cv.sensitive(diff("eyeguard/x.py", "def add(a, b):", "    return a + b")))
+check("EG-COV-07 tests and docs never count", not cv.sensitive(diff("tests/test_x.py", "threshold = 0.5")) and not cv.sensitive(diff("docs/x.md", "threshold")))
+check("EG-COV-07 label accepted", cv.labelled("⚠️ REDUCES COVERAGE: ...") and cv.labelled("Coverage untouched: docs only") and not cv.labelled("fixes a bug"))
 clean = diff("eyeguard/x.py", "def add(a, b):", "    return a + b")
 check("clean diff has no hits", not ids(clean))
 check("clean diff exit-code path: no blockers", not [h for h in rc.mechanical(rc.split_diff(clean)[0]) if h[1] == "blocker"])
