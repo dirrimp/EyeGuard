@@ -441,6 +441,7 @@ grant execute on function public.eg_onn_flag(text, jsonb) to anon;
 
 -- ---- 5. LATER, by hand, when the phase 3 build exists (do NOT run now) ---------------------------------------------
 -- Approve the build INCLUDING its model hash (the app reports its own; a different model or APK then raises the drift alert):
+--   (since onn_tamper_state.sql: add apk_sha256, the SHA-256 of the SIGNED apk, so the server checks the box's own report against it)
 --   insert into public.onn_approved (app_version, cert_sha256, model_sha256, note)
 --   values ('0.2.0', '9ec032dbc94305237c06e76f624d763fee368e53fddc0b107b1e62360eca0162',
 --           'c15d8273adad2d0a92f014cc69ab2d6c311a06777a55545f2c4eb46f51911f0f', 'phase 3 detector');
