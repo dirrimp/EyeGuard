@@ -138,7 +138,9 @@ create function public.eg_onn_close(k text) returns void language sql as $$ upda
         report(); report()
         # a baseline taken BEFORE Phase C (no root_* keys): later root_* facts, even a stale report, change nothing
         psql("select * from public.eg_onn_set_baseline();")
-        check("a pre-Phase-C baseline holds no root keys", "root_" not in psql("select string_agg(key, ',') from public.onn_baseline;")[0])
+        keys = psql("select string_agg(key, ',') from public.onn_baseline;")[0]
+        # precondition for the next check, not a test of the new code: the baseline is real (has packages) and has no root keys
+        check("precondition: the old-style baseline holds packages and no root keys", "packages" in keys and "root_" not in keys, keys)
         clear(); age(15); state["up"] += 900; good.update(rootgood)
         report(root_age_s=5000); report(root_age_s=5000); report(root_modules=[ra])
         check("without root keys in the baseline, root facts (even stale or different) are silent", mails() == [], str(mails()))
