@@ -309,16 +309,39 @@ async function load(){
     (sd||[]).forEach(x=>{ if(x.signedUrl) signed[x.path]=x.signedUrl; });
   }
 
-  // group by local day
-  const byDay = {}; const order = [];
+  lastFeed = { rows, signed };
+  renderFeed();
+}
+
+// ---------- search (2026-12-06) ----------
+// Searches the entries already loaded (the latest 1200), in the browser only: nothing is sent anywhere. Every word typed must appear
+// somewhere in the entry (what the card shows, plus the raw reason, app, site, grade and the date), any case.
+let lastFeed = { rows: [], signed: {} };
+function plain(html){
+  return html.replace(/<[^>]*>/g, " ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&amp;/g,"&").replace(/\s+/g," ");
+}
+function hay(r, dt, html){
+  return (plain(html) + " " + [r.reason, r.app, r.url, r.window_title, r.grade, r.verdict,
+    dt.toLocaleDateString([], {weekday:"long",month:"long",day:"numeric"}),
+    dt.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})].filter(Boolean).join(" ")).toLowerCase();
+}
+function renderFeed(){
+  const { rows, signed } = lastFeed;
+  const q = ($("q") && $("q").value || "").trim().toLowerCase();
+  const terms = q ? q.split(/\s+/) : [];
+  const byDay = {}; const order = []; let shown = 0;
   for(const r of rows){
     const dt = new Date(r.flagged_at);
+    const html = card(r, dt, signed);
+    if(terms.length){ const h = hay(r, dt, html); if(!terms.every(t=>h.includes(t))) continue; }
     const day = dt.toLocaleDateString([], {weekday:"long",month:"long",day:"numeric"});
     if(!byDay[day]){ byDay[day]=[]; order.push(day); }
-    byDay[day].push(card(r, dt, signed));
+    byDay[day].push(html); shown++;
   }
-  const feed = $("feed");
+  const feed = $("feed"), info = $("qcount");
+  if(info) info.textContent = terms.length ? shown + " of " + rows.length + " entries match (searching the latest " + rows.length + ")" : "";
   if(!rows.length){ feed.innerHTML='<div class="empty">NO ACTIVITY YET</div>'; return; }
+  if(!shown){ feed.innerHTML='<div class="empty">NOTHING MATCHES</div>'; return; }
   feed.innerHTML = order.map(day=>
     `<section class="day"><h2>${esc(day)}<span class="daycount">${byDay[day].length}</span></h2>`
     + `<div class="grid">${byDay[day].join("")}</div></section>`).join("");
@@ -396,4 +419,7 @@ function flt(s){
 document.getElementById("sendBtn").addEventListener("click", sendLink);
 document.getElementById("signOutBtn").addEventListener("click", signOut);
 document.querySelectorAll(".fbtn").forEach(b => b.addEventListener("click", () => flt(b.dataset.sev)));
+let searchTimer = null;
+const qBox = document.getElementById("q");
+if(qBox) qBox.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderFeed, 120); });
 boot();

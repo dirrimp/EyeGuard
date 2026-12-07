@@ -7,7 +7,7 @@ const code = fs.readFileSync(path.join(__dirname, "..", "docs", "dashboard.js"),
 let fails = 0;
 const check = (n, ok, d = "") => { console.log(`  [${ok ? "ok  " : "FAIL"}] ${n}${!ok && d ? " -- " + d : ""}`); if (!ok) fails++; };
 
-function run(rows, { device = null } = {}) {
+function run(rows, { device = null, query = "" } = {}) {
   const els = {}, errors = [];
   const el = (id) => els[id] || (els[id] = { id, innerHTML: "", textContent: "", value: "", dataset: {}, style: {}, className: "",
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, append() {}, replaceChildren() {},
@@ -26,6 +26,7 @@ function run(rows, { device = null } = {}) {
   ctx.window.document = ctx.document; ctx.window.crypto = {}; ctx.window.indexedDB = {};
   vm.createContext(ctx); vm.runInContext(code + "\n;globalThis.__load = load; globalThis.__setDevice = (d) => { device = d; };", ctx);
   if (device) ctx.__setDevice(device);
+  if (query) el("q").value = query;
   return ctx.__load().then(() => ({ feed: els.feed ? els.feed.innerHTML : "", errors, els }));
 }
 const enc = "2026-11-16T18-00-00.123456+00-00_alert_d1.jpg.enc";
@@ -49,5 +50,19 @@ const rows = [
   check("with a device key enrolled the placeholder says it is decrypting", /Decrypting on this device/.test(b.feed) && b.errors.length === 0, b.errors.join("|").slice(0, 160));
   const c = await run([]);
   check("an empty list shows the empty state, no errors", /NO ACTIVITY YET/.test(c.feed) && c.errors.length === 0);
+  // --- search ---
+  const n = (r) => (r.feed.match(/<div class="card /g) || []).length;
+  const s1 = await run(rows, { query: "ZEN" });
+  check("search is case-insensitive and matches the app name", n(s1) === 4 && !/known VPN server/.test(s1.feed), String(n(s1)));
+  const s2 = await run(rows, { query: "vpn 1.2.3.4" });
+  check("every word must match (two words, one card)", n(s2) === 1 && /known VPN server/.test(s2.feed), String(n(s2)));
+  const s3 = await run(rows, { query: "clip-yellow x" });
+  check("it searches the raw reason as well as the shown text", n(s3) === 1, String(n(s3)));
+  const s4 = await run(rows, { query: "zzzz-no-such-thing" });
+  check("no match shows NOTHING MATCHES and the count line", /NOTHING MATCHES/.test(s4.feed) && /^0 of 5 entries match/.test(s4.els.qcount.textContent), s4.els.qcount.textContent);
+  const s5 = await run(rows, { query: "  " });
+  check("blank search shows everything", n(s5) === 5 && s5.els.qcount.textContent === "");
+  check("the count line says how many were searched", /^4 of 5 entries match \(searching the latest 5\)/.test(s1.els.qcount.textContent), s1.els.qcount.textContent);
+  check("no script errors while searching", [s1, s2, s3, s4, s5].every((r) => r.errors.length === 0));
   console.log(fails ? `\nFAILED: ${fails}` : "\nALL OK"); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error("harness error:", e); process.exit(1); });
