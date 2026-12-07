@@ -39,8 +39,8 @@ The router's name-level cross-check (Phase B) remains the one record the box can
 ## Cost and risk (for the decision)
 - New root code: about 40 lines of shell, reviewed in the PR; the module never talks to the network.
 - A new module means a new item on the Magisk module list: Dad's baseline lists `onn_report` as expected.
-- A bad module can bootloop. Mitigation: install by Magisk's normal flow with Jonah at the TV; remove via the recovery/safe-mode path
-  documented in `docs/ONN-ROOT-REDEPLOY.md`.
+- A bad module can bootloop. Mitigation: install with Jonah at the TV, ADB on; the spike must first find and write down how to remove a module if the box
+  will not boot (not documented in `docs/ONN-ROOT-REDEPLOY.md` today).
 - Rejected: giving EyeGuard `su` (the monitor itself would be a root process).
 
 ## Spike before any build (Agent IT or Jonah at the TV, ADB, no app changes)
