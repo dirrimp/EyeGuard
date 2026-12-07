@@ -105,6 +105,13 @@ check("the only command is getprop, from one file, with a fixed program path and
 check("tamper facts: the config file is only hashed, never parsed or sent; nothing is logged or written",
       "sha256(new File(c.getExternalFilesDir(null), Config.FILE))" in tf and "Config.load" not in tf and ".token" not in tf
       and not re.search(r"Log\.|System\.(out|err)|FileOutputStream|FileWriter", tf))
+rf = code(java["RootFacts.java"])
+check("phase C: the root-side file is only READ, from this app's own folder, size-capped, validated by pattern; no process, no su, no network, no write",
+      'new File(c.getExternalFilesDir(null), FILE)' in rf and 'FILE = "root_facts.json"' in rf and "MAX_BYTES" in rf and rf.count("Pattern.compile(") == 3
+      and not re.search(r"ProcessBuilder|Runtime|/su\b|su -c|URL\(|HttpURLConnection|FileOutputStream|FileWriter|Log\.|System\.(out|err)", rf)
+      and [k for k, v in java.items() if "RootFacts." in code(v) and k != "RootFacts.java"] == ["TamperFacts.java"])
+check("phase C: the four root_* facts are reported, and a missing file makes them unreadable (never left out)",
+      all(f'"{k}"' in tf for k in ("root_modules", "root_su", "root_vdec", "root_age_s")) and "RootFacts.read(" in tf and "catch (Throwable ignored)" in tf)
 check("the tamper report goes only to eg_onn_state on the one host, on its own thread (it cannot delay a beat), and never follows redirects",
       'PATH = "/rest/v1/rpc/eg_onn_state"' in java["TamperReport.java"] and 'new URL("https", Config.HOST, PATH)' in java["TamperReport.java"]
       and "setInstanceFollowRedirects(false)" in java["TamperReport.java"]

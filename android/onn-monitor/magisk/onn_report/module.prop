@@ -1,0 +1,6 @@
+id=onn_report
+name=EyeGuard Onn root-side report
+version=1
+versionCode=1
+author=EyeGuard
+description=Writes module ids and hashes, root grants and one decoder property into the EyeGuard Onn app's own folder every 5 minutes. No network, no secrets.

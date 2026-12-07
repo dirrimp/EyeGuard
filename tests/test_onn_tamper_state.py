@@ -130,6 +130,46 @@ create function public.eg_onn_close(k text) returns void language sql as $$ upda
         check("a reboot is silent", mails() == [], str(mails()))
         state.update(seq=0, nonce=""); report(boot_count=8)
         check("an app restart is silent", mails() == [], str(mails()))
+        # --- Phase C (docs/ONN-PHASE-C-ROOT-FACTS.md): root-side report facts, once Dad's baseline holds them ---
+        ra, rb = "onn_sf_offset:" + "a" * 16, "onn_usb_host:" + "b" * 16
+        rootgood = dict(root_modules=[ra, rb], root_su=["2000:2"], root_vdec="20", root_age_s=60)
+        good_before = dict(good)
+        clear(); age(15); state["up"] += 900
+        report(); report()
+        # a baseline taken BEFORE Phase C (no root_* keys): later root_* facts, even a stale report, change nothing
+        psql("select * from public.eg_onn_set_baseline();")
+        check("a pre-Phase-C baseline holds no root keys", "root_" not in psql("select string_agg(key, ',') from public.onn_baseline;")[0])
+        clear(); age(15); state["up"] += 900; good.update(rootgood)
+        report(root_age_s=5000); report(root_age_s=5000); report(root_modules=[ra])
+        check("without root keys in the baseline, root facts (even stale or different) are silent", mails() == [], str(mails()))
+        # the app on 0.5.0 without the module: unreadable. Dad cannot record that as the baseline.
+        report(root_modules="unreadable", root_su="unreadable", root_vdec="unreadable", root_age_s="unreadable")
+        out, err = psql("select * from public.eg_onn_set_baseline();", err_ok=True)
+        check("a baseline taken while the root report is unreadable is refused", "root-side report is unreadable" in err, err)
+        report(); report()
+        out, _ = psql("select * from public.eg_onn_set_baseline();")
+        check("with the module reporting, Dad's baseline records modules, grants and the decoder value",
+              "root_modules|" in out and "root_su|" in out and "root_vdec|20" in out and "root_age_s" not in out, out)
+        clear()
+        for _ in range(4): report()
+        check("a normal day with the root report is silent", mails() == [], str(mails()))
+        def phase_c(name, expect, **kw):
+            clear(); age(15); state["up"] += 900; report(**kw); report(**kw); m1 = mails(); report()
+            check(f"{name}: one alert naming it, then one all-clear", len(m1) == 1 and all(e in m1[0] for e in expect) and len(mails()) == 2 and "again" in mails()[1], str(mails()))
+        phase_c("an edited module (same id, new hash)", ["Magisk modules added or changed", "onn_usb_host:" + "c" * 16, "Magisk modules removed or changed", rb], root_modules=[ra, "onn_usb_host:" + "c" * 16])
+        phase_c("a new module", ["Magisk modules added or changed", "evil&lt;mod:" + "d" * 16], root_modules=[ra, rb, "evil<mod:" + "d" * 16])
+        phase_c("a module removed", ["Magisk modules removed or changed", rb], root_modules=[ra])
+        phase_c("a new root grant", ["root grants added or changed", "10999:2"], root_su=["2000:2", "10999:2"])
+        phase_c("a grant removed", ["root grants removed or changed", "2000:2"], root_su=[])
+        phase_c("the decoder property changed", ["root_vdec: expected 20, now 21"], root_vdec="21")
+        phase_c("a stale root report", ["older than 15 minutes"], root_age_s=1000)
+        phase_c("a root report that cannot be read", ["root_modules: expected"], root_modules="unreadable", root_su="unreadable", root_vdec="unreadable", root_age_s="unreadable")
+        clear(); age(15); state["up"] += 900
+        for k in ("root_modules", "root_su", "root_vdec", "root_age_s"): good.pop(k)
+        report(); report(); m1 = mails(); good.update(rootgood); report()
+        check("root keys missing altogether (module and app reporter gone): alerts, then clears", len(m1) == 1 and "not reported" in m1[0] and "older than 15 minutes" in m1[0] and len(mails()) == 2, str(mails()))
+        good.clear(); good.update(good_before)
+        psql("select * from public.eg_onn_set_baseline();")   # back to the plain baseline for the rest of the run
         clear()
         psql("update public.onn_status set last_beat_at = now(); update public.onn_tamper set received_at = now() - interval '10 minutes';")
         psql("select public.eg_check_onn_tamper();"); check("10 minutes without a report is silent", mails() == [])

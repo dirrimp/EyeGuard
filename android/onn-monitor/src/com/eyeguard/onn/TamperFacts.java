@@ -53,6 +53,14 @@ final class TamperFacts {
         put(o, "listener_ok", () -> MediaListener.granted(c));
         put(o, "usage_ok", () -> usageOk(c));
         put(o, "packages", () -> packages(c));
+        // 0.5.0: the root-side module's report (never read as root by this app). One read, shared by the four keys below.
+        RootFacts.Report rf = null;
+        try { rf = RootFacts.read(c, System.currentTimeMillis() / 1000); } catch (Throwable ignored) { }
+        final RootFacts.Report rr = rf;
+        put(o, "root_modules", () -> rr.modules);
+        put(o, "root_su", () -> rr.su);
+        put(o, "root_vdec", () -> rr.vdec);
+        put(o, "root_age_s", () -> rr.ageS);
         return o;
     }
 
