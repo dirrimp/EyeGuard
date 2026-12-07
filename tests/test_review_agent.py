@@ -96,6 +96,16 @@ check("EG-OPS-07 a comment naming pkill passes", "EG-OPS-07" not in ids(diff("de
 check("EG-OPS-07 pkill in a Mac script is out of scope", "EG-OPS-07" not in ids(diff("deploy/update.sh", "pkill -f eyeguard")))
 check("EG-OPS-07 is advisory (major, never a blocker)",
       all(h[1] == "major" for h in rc.mechanical(rc.split_diff(diff("router/zz-new.init", "pkill -f x"))[0]) if h[0] == "EG-OPS-07"))
+# Inherited checks and feedback (2026-12-06): offline parts only; the scanners themselves are optional here
+import review_inherited as ri, review_feedback as rf
+d = "--- a/x.sh\n+++ b/x.sh\n@@ -1,2 +1,3 @@\n keep\n+new1\n keep2\n+new2\n"
+check("inherited: only ADDED line numbers are reported", ri.added_lines(d) == {"x.sh": {2, 4}})
+check("inherited: a denylisted path is never scanned",
+      ri.run("--- a/k.sh\n+++ b/k.sh\n@@ -0,0 +1 @@\n+x\n", ROOT, allowed=set())[0] == [])
+check("inherited: hits never change the review's exit code",
+      all(h[1] != "blocker" for h in rc.mechanical(rc.split_diff(diff("deploy/zz.sh", "rm -rf $1/*"))[0])))
+check("feedback: a reply 'F2 wrong' is a rejection", rf.BAD.search("F2 wrong, that path is test-only") is not None)
+check("feedback: a reply 'F1 good catch' is an acceptance", rf.GOOD.search("F1 good catch") is not None and rf.BAD.search("F1 good catch") is None)
 clean = diff("eyeguard/x.py", "def add(a, b):", "    return a + b")
 check("clean diff has no hits", not ids(clean))
 check("clean diff exit-code path: no blockers", not [h for h in rc.mechanical(rc.split_diff(clean)[0]) if h[1] == "blocker"])

@@ -12,6 +12,7 @@ import base64, fnmatch, json, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 REV = ROOT / ".review"
 SEARCH_DIRS = ["eyeguard", "router", "g11", "supabase", "deploy", "tests", "tools"]
 
@@ -234,6 +235,14 @@ def build(diff):
     out += ["## Mechanical pre-pass"]
     hits = mechanical(files)
     out += [f"- **{s}** {r} `{p}`: {m}  `{l}`" for r, s, p, l, m in hits] or ["- none"]
+    out += ["", "## Inherited checks (Opengrep community rules, ShellCheck; advisory, never blocking)"]
+    try:
+        import review_inherited
+        ih, notes = review_inherited.run(diff, ROOT, set(files))
+        out += [f"- {r} `{p}:{n}`: {m}" for r, p, n, m in ih] or ["- none"]
+        out += [f"- _{x}_" for x in notes]
+    except Exception as e:  # an inherited tool failing must never break the review
+        out += [f"- _skipped: {type(e).__name__}_"]
     out += ["", "## Callers of changed symbols (outside the diff)"]
     for path, added in files.items():
         for sym in symbols(added):
