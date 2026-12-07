@@ -56,6 +56,7 @@ not emailed. Root can read all of these, so this catches replays and two senders
 - Limits: the router cannot see inside TLS, and the accept rule is rate-limited, so compare presence, not exact counts.
 
 ## Phase C (optional): root-only facts
+Detailed design: `docs/ONN-PHASE-C-ROOT-FACTS.md`.
 The module list hash and Magisk's superuser grants (`/data/adb/magisk.db`) cannot be read by the app.
 | Option | For | Against |
 |---|---|---|
