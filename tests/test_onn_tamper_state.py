@@ -39,7 +39,8 @@ create function cron.schedule(a text, b text, c text) returns void language sql 
 create function cron.unschedule(a text) returns void language sql as $$ delete from cron.job where jobname = a $$;
 create table public.onn_auth(token_sha256 text primary key);
 insert into public.onn_auth values (encode(extensions.digest('%s','sha256'),'hex'));
-create table public.onn_status(id int primary key, last_beat_at timestamptz); insert into public.onn_status values (1, null);
+create table public.onn_status(id int primary key, last_beat_at timestamptz, app_version text); insert into public.onn_status values (1, null, '0.4.0');
+create table public.onn_approved(id serial primary key, app_version text not null, cert_sha256 text, model_sha256 text, approved_at timestamptz default now(), note text);
 create table public.onn_beats(received_at timestamptz default now(), app_version text);
 create table public.onn_incidents(id serial, kind text not null, started_at timestamptz, ended_at timestamptz, detail text);
 create table public.sent(id serial, subject text, html text);
@@ -72,6 +73,26 @@ create function public.eg_onn_close(k text) returns void language sql as $$ upda
         for _ in range(3): report(vbstate="green")
         check("nothing alerts before a baseline", mails() == [], str(mails()))
         report()
+        # --- approved-build pin (onn_approved.apk_sha256); runs BEFORE any baseline exists, which also shows it does not depend on one ---
+        out, err = psql("insert into public.onn_approved(app_version, cert_sha256, apk_sha256) values ('0.4.0', '%s', 'zz');" % ("1" * 64), err_ok=True)
+        check("a malformed apk hash is refused by the table", "violates check constraint" in err, err)
+        psql("insert into public.onn_approved(app_version, cert_sha256, apk_sha256) values ('0.4.0', '%s', '%s'), ('0.3.2', '%s', null);" % ("1" * 64, "a" * 64, "1" * 64))
+        clear(); age(15); state["up"] += 900; report(); report()
+        check("the approved hash reported: silent", mails() == [], str(mails()))
+        age(15); state["up"] += 900; report(apk_sha256="e" * 64); report(apk_sha256="e" * 64)
+        m = mails()
+        check("a different hash alerts once, naming the version and the reported hash", len(m) == 1 and "not the approved build for 0.4.0" in m[0] and "e" * 64 in m[0], str(m))
+        report()
+        check("and clears when the approved hash is back", len(mails()) == 2 and "again" in mails()[1], str(mails()))
+        clear(); psql("update public.onn_status set app_version = '0.3.2';")
+        age(15); state["up"] += 900; report(apk_sha256="e" * 64)
+        check("a version whose approved row has no hash is not checked (as before)", mails() == [], str(mails()))
+        psql("update public.onn_status set app_version = '0.4.0';")
+        psql("insert into public.onn_approved(app_version, cert_sha256, apk_sha256) values ('0.4.0', '%s', '%s');" % ("2" * 64, "e" * 64))
+        age(15); state["up"] += 900; report(apk_sha256="e" * 64)
+        check("several approved hashes for a version: any of them passes", mails() == [], str(mails()))
+        psql("delete from public.onn_approved; update public.onn_tamper set alerted_sig = null;")
+        age(15); state["up"] += 900; report(); clear()
         out, err = psql("set role anon; select * from public.eg_onn_set_baseline();", err_ok=True)
         check("the box cannot set its own baseline", "permission denied" in err, err)
         check("Dad can", "packages|2 apps" in psql("select * from public.eg_onn_set_baseline();")[0])

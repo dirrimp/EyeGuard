@@ -28,7 +28,7 @@ Whether an ordinary app can read each item on this box is **untested**; test bef
 | `magisk_pkg_version` | package manager, one `<queries>` entry | differs, including disappearing. Magisk can rename itself |
 | `su_present` | look for `su` on PATH | differs, including disappearing |
 | `sf_offset` | `debug.sf.early_gl_phase_offset_ns` | differs |
-| `apk_sha256` | hash of own installed APK | not the approved row's new `apk_sha256` |
+| `apk_sha256` | hash of own installed APK | differs from baseline; and, when the approved `onn_approved` row for the reported version carries an `apk_sha256`, not equal to it (checked by the server even before a baseline exists) |
 | `config_sha256` | hash of the config file (never its contents) | differs |
 | `usage_ok` | appops check (a11y and listener are already sent) | false for 3 min |
 | `adb_enabled`, `dev_options` | global settings | on for more than 60 min |

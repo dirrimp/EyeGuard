@@ -3,6 +3,10 @@
 -- the silence / service-off alerts or anything else. Nothing alerts on a difference until Dad sets the baseline (bottom of this file).
 -- Limit: on a rooted box every fact can be forged. This catches careless or partial tampering, replays and a second sender.
 -- ROLLBACK: select cron.unschedule('eyeguard-onn-tamper'); drop function public.eg_onn_state(text, jsonb);
+-- 2026-12-06 addition: onn_approved gets an optional apk_sha256 column. When the approved row for the version the box reports has one,
+-- the server compares the box's own APK hash with it (the server verifies the client; no baseline needed). Rows without it behave as before.
+-- Safe to re-run. ROLLBACK of this part: alter table public.onn_approved drop column apk_sha256; then re-run the older version of this file.
+alter table public.onn_approved add column if not exists apk_sha256 text check (apk_sha256 is null or apk_sha256 ~ '^[0-9a-f]{64}$');
 
 alter table public.onn_incidents drop constraint if exists onn_incidents_kind_check;
 alter table public.onn_incidents add constraint onn_incidents_kind_check check (kind in (
@@ -44,7 +48,7 @@ returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
 declare
   s public.onn_tamper; b record; cur jsonb; diffs text[] := '{}'; odd text := null; nn text; sig text;
-  n_seq bigint; n_boot bigint; n_up bigint; n_nonce text; added text; removed text; n_adb timestamptz; n_dev timestamptz; n_usage int;
+  appr text[]; ver text; n_seq bigint; n_boot bigint; n_up bigint; n_nonce text; added text; removed text; n_adb timestamptz; n_dev timestamptz; n_usage int;
 begin
   if p_token is null or length(p_token) < 32 or length(p_token) > 256
      or not exists (select 1 from public.onn_auth where token_sha256 = encode(digest(p_token, 'sha256'), 'hex')) then
@@ -94,6 +98,14 @@ begin
     if n_adb < now() - interval '60 minutes' then diffs := diffs || 'USB/network debugging has been on for over 60 minutes'::text; end if;
     if n_dev < now() - interval '60 minutes' then diffs := diffs || 'developer options have been on for over 60 minutes'::text; end if;
     if n_usage >= 2 then diffs := diffs || 'the monitor lost usage access'::text; end if;
+  end if;
+
+  -- approved-build pin: independent of the baseline. Only when an approved row for the reported version carries an apk hash.
+  select o.app_version into ver from public.onn_status o where o.id = 1;
+  select array_agg(a.apk_sha256) into appr from public.onn_approved a where a.app_version = ver and a.apk_sha256 is not null;
+  if appr is not null and not (coalesce(p_info->>'apk_sha256', '') = any (appr)) then
+    diffs := diffs || ('apk_sha256: not the approved build for ' || left(coalesce(ver, '?'), 40) || ' (reported '
+                       || coalesce(left(p_info->>'apk_sha256', 64), 'nothing') || ')');
   end if;
 
   update public.onn_tamper set received_at = now(), facts = p_info, seq = n_seq, boot_count = n_boot, uptime_s = n_up,
@@ -181,6 +193,7 @@ select
   not has_function_privilege('authenticated', 'public.eg_onn_set_baseline()', 'execute')      as baseline_locked_auth,
   not has_function_privilege('service_role', 'public.eg_onn_set_baseline()', 'execute')       as baseline_locked_service,
   not has_table_privilege('anon', 'public.onn_tamper', 'select')                              as state_not_anon_readable,
-  (select count(*) = 1 from cron.job where jobname = 'eyeguard-onn-tamper')                   as job_scheduled;
+  (select count(*) = 1 from cron.job where jobname = 'eyeguard-onn-tamper')                   as job_scheduled,
+  exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'onn_approved' and column_name = 'apk_sha256') as approved_has_apk;
 -- AFTER app 0.4.0 has reported (about 6 minutes after install), and after the apps are final:
 --   select * from public.eg_onn_set_baseline();
