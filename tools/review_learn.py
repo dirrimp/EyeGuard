@@ -19,6 +19,7 @@ import collections, json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 REV = ROOT / ".review"
 
 
@@ -112,6 +113,12 @@ def report():
     for f in fb:
         by[f.get("rule")][f.get("verdict")] += 1
     noisy = [(r, c) for r, c in by.items() if r != "none" and c["rejected"] >= 2 and c["rejected"] >= c["accepted"]]
+    try:
+        import review_feedback
+        print("Resolution rate per rule (useful = accepted, resolved or fixed):")
+        review_feedback.rate()
+    except Exception as e:
+        print("rate unavailable:", e)
     print("Noisy rules (rejected >= accepted, at least 2 rejections):", ", ".join(f"{r} ({c['rejected']}/{sum(c.values())})" for r, c in noisy) or "none")
 
 

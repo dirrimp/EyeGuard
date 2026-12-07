@@ -16,3 +16,11 @@ Every bug that reaches main teaches the reviewer something. When a PR fixes a bu
 3. Log every review verdict in feedback.jsonl (accepted / rejected / missed).
 4. Monthly, or when tuning: `python3 tools/review_learn.py report` lists escapes still not caught, recent misses and noisy rules (rejected at least as often as accepted). Fix the noisiest rule first.
 Learning only changes what the reviewer comments. It stays comment-only and never blocks a merge.
+
+## Inherited skills (2026-12-06)
+What commercial reviewers (Greptile, CodeRabbit, Cursor Bugbot, PR-Agent) do, rebuilt locally from their public docs. Nothing leaves the machine:
+- **Standard rules:** `tools/review_inherited.py` runs Opengrep's community Python and Bash rules (pinned in `inherited.txt`) and ShellCheck (POSIX sh for router scripts, which run on BusyBox ash) on the lines a PR adds. tests/ are skipped. Replay on the 25 newest merges: 126 raw hits, 125 in tests/ plus 1 style hit, so 4 style/audit rules are switched off in `inherited.txt`, each with its reason. Missing tools say "skipped"; a failed run says "FAILED".
+- **Majority vote (Bugbot):** each judgment pass runs twice, on the diff in file order and in reverse; only findings both runs raise are kept (skill step 3).
+- **Bug checklist:** `checklist.md` = the general categories these tools ask about, plus EyeGuard's own from the 18 logged misses. Pass (e) reads it.
+- **Learning from what people do (Greptile/CodeRabbit), measured as resolution rate (Bugbot):** `tools/review_feedback.py record` saves a review's numbered findings; `harvest` (after merge or close) turns 👍/👎 on the PR, replies like "F2 wrong", and later commits that changed the flagged lines into feedback.jsonl verdicts; `rate` (also in `review_learn.py report`) shows how often each rule's comments were worth making.
+Still comment-only: none of this can block a merge.

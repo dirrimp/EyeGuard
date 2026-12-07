@@ -1,0 +1,8 @@
+# Inherited checks (tools/review_inherited.py)
+opengrep-rules: f1d2b56 (opengrep/opengrep-rules)
+# Rules switched off after the replay (rule id, then why):
+# Replay 2026-12-06 on the 25 newest merged PRs: 126 hits, 125 in tests/ (now skipped, like the pre-pass's TEST_EXEMPT).
+off: dangerous-subprocess-use-audit   # audit-only: flags every list-form subprocess call (40 hits, 0 real)
+off: arbitrary-sleep                  # style: polling loops and test waits (20 hits, 0 real)
+off: unspecified-open-encoding        # style (the only hit outside tests/; 136 such hits in the 2026-10 full scan)
+off: string-concat                    # style
