@@ -83,6 +83,19 @@ check("an allowed sender file may name the mail API", "EG-COV-04" not in ids(dif
 check("any other SQL naming the mail API still blocks", "EG-COV-04" in ids(diff("supabase/zz_new.sql", f"url := 'https://{RS}/emails',")))
 check("a print whose TEXT says token is not flagged", "EG-SEC-01" not in ids(diff("eyeguard/x.py", "print('-- no saved session token: alert --')")))
 check("a log of the token VALUE still blocks", "EG-SEC-01" in ids(diff("eyeguard/x.py", "log.info('token=%s', token)")))
+# EG-OPS-07 router cleanup (phase 3, 2026-12-06; the #109 and #136 escapes)
+check("EG-OPS-07 pkill in a router installer (the #109 escape)",
+      "EG-OPS-07" in ids(diff("deploy/router_release_install.sh", "ssh root@router 'pkill -f tcpdump'")))
+check("EG-OPS-07 pkill in a router init script", "EG-OPS-07" in ids(diff("router/zz-new.init", "    pkill -f eyeguard-zz")))
+check("EG-OPS-07 Popen with no SIGTERM handler (the #136 escape)",
+      "EG-OPS-07" in ids(diff("router/zz_new.py", "proc = subprocess.Popen(['tcpdump', '-i', 'br-lan'])")))
+check("EG-OPS-07 Popen with a SIGTERM handler passes",
+      "EG-OPS-07" not in ids(diff("router/zz_new.py", "proc = subprocess.Popen(['tcpdump'])", "signal.signal(signal.SIGTERM, _stop)")))
+check("EG-OPS-07 killall in a router installer passes", "EG-OPS-07" not in ids(diff("deploy/router_release_install.sh", "killall -q tcpdump || true")))
+check("EG-OPS-07 a comment naming pkill passes", "EG-OPS-07" not in ids(diff("deploy/router_release_install.sh", "# no pkill on BusyBox")))
+check("EG-OPS-07 pkill in a Mac script is out of scope", "EG-OPS-07" not in ids(diff("deploy/update.sh", "pkill -f eyeguard")))
+check("EG-OPS-07 is advisory (major, never a blocker)",
+      all(h[1] == "major" for h in rc.mechanical(rc.split_diff(diff("router/zz-new.init", "pkill -f x"))[0]) if h[0] == "EG-OPS-07"))
 clean = diff("eyeguard/x.py", "def add(a, b):", "    return a + b")
 check("clean diff has no hits", not ids(clean))
 check("clean diff exit-code path: no blockers", not [h for h in rc.mechanical(rc.split_diff(clean)[0]) if h[1] == "blocker"])
