@@ -130,6 +130,47 @@ create function public.eg_onn_close(k text) returns void language sql as $$ upda
         check("a reboot is silent", mails() == [], str(mails()))
         state.update(seq=0, nonce=""); report(boot_count=8)
         check("an app restart is silent", mails() == [], str(mails()))
+        # --- tuning window (REDUCES COVERAGE, narrowly): only the two 60-minute debugging alerts, only while Dad's window is open ---
+        for role in ("anon", "authenticated", "service_role"):
+            out, err = psql("set role %s; select * from public.eg_onn_open_tuning_window(60, 'x');" % role, err_ok=True)
+            check(f"{role} cannot open a tuning window", "permission denied" in err, err)
+        out, err = psql("set role anon; select * from public.onn_tuning_windows;", err_ok=True)
+        check("the box cannot read the window table", "permission denied" in err, err)
+        for bad in (5, 481, 0):
+            out, err = psql("select * from public.eg_onn_open_tuning_window(%d, 'x');" % bad, err_ok=True)
+            check(f"a window of {bad} minutes is refused", "between 15 and 480" in err, err)
+        check("refused windows left no window", psql("select count(*) from public.onn_tuning_windows;")[0] == "0")
+        report(); clear(); age(15); state["up"] += 900
+        out, _ = psql("select * from public.eg_onn_open_tuning_window(60, 'tuning <b>');")
+        check("Dad can open a window; it mails once and escapes the note", len(mails()) == 1 and "tuning window" in mails()[0] and "tuning &lt;b&gt;" in mails()[0], str(mails()))
+        clear()
+        for _ in range(14): report(adb_enabled=True, dev_options=True)
+        check("inside the window, debugging and developer options on for over an hour are held back", mails() == [], str(mails()))
+        check("and the window records that it held something back", psql("select held_back_at is not null from public.onn_tuning_windows where closed_at is null;")[0] == "t")
+        report(adb_enabled=True, dev_options=True, apk_sha256="b" * 64); m = mails()
+        check("inside the window, a real change still alerts and does not name the held-back settings",
+              len(m) == 1 and "apk_sha256" in m[0] and "developer options" not in m[0] and "debugging" not in m[0], str(m))
+        report(adb_enabled=True, dev_options=True)
+        check("and clears when the change is undone", len(mails()) == 2 and "again" in mails()[1], str(mails()))
+        clear(); report(adb_enabled=True, dev_options=True, usage_ok=False); report(adb_enabled=True, dev_options=True, usage_ok=False)
+        check("inside the window, losing usage access still alerts", len(mails()) == 1 and "usage access" in mails()[0], str(mails()))
+        report(adb_enabled=True, dev_options=True); clear()
+        psql("update public.onn_tuning_windows set opened_at = now() - interval '2 hours', until_at = now() - interval '1 minute' where closed_at is null;")
+        report(adb_enabled=True, dev_options=True)
+        check("once the window has expired, both alerts fire at the next report",
+              len(mails()) == 1 and "developer options have been on" in mails()[0] and "debugging has been on" in mails()[0], str(mails()))
+        report(); clear()
+        report(dev_options=True); age(70); state["up"] += 4200
+        psql("select * from public.eg_onn_open_tuning_window(30);"); clear()
+        report(dev_options=True)
+        check("a second window holds the alert back too", mails() == [], str(mails()))
+        psql("select public.eg_onn_close_tuning_window();")
+        check("closing it early mails once", len(mails()) == 1 and "closed" in mails()[0], str(mails()))
+        clear(); report(dev_options=True)
+        check("after an early close the alert fires at the next report", len(mails()) == 1 and "developer options have been on" in mails()[0], str(mails()))
+        psql("select public.eg_onn_close_tuning_window();")
+        check("closing with no open window is silent", len(mails()) == 1, str(mails()))
+        report(); clear()
         # --- Phase C (docs/ONN-PHASE-C-ROOT-FACTS.md): root-side report facts, once Dad's baseline holds them ---
         ra, rb = "onn_sf_offset:" + "a" * 16, "onn_usb_host:" + "b" * 16
         rootgood = dict(root_modules=[ra, rb], root_su=["2000:2"], root_vdec="20", root_age_s=60)

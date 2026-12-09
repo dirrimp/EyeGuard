@@ -43,12 +43,58 @@ create or replace function public.eg_onn_esc(t text) returns text language sql i
   select replace(replace(replace(left(coalesce(t, ''), 300), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') $$;
 revoke execute on function public.eg_onn_esc(text) from public, anon, authenticated, service_role;
 
+-- 2026-12-09 TUNING WINDOW (!! REDUCES COVERAGE, narrowly: see docs/ONN-ROOTED-TAMPER-EVIDENCE.md). Dad, and only Dad (SQL editor), can open a
+-- time-limited window, 15 minutes to 8 hours. While it is open, ONLY the two "has been on for over 60 minutes" alerts (USB/network debugging,
+-- developer options) are held back. Every other difference still alerts: apps, Magisk modules, root grants, APK hash, a stale or missing report,
+-- usage access, replays. The server decides; the box cannot open, extend or detect a window. It ends by itself; if the setting is still on afterwards,
+-- the normal alert fires at the next report. Opening and closing mail Dad and Jada. Rollback: drop function public.eg_onn_open_tuning_window(int, text),
+-- public.eg_onn_close_tuning_window(); drop table public.onn_tuning_windows; then re-run the older version of this file.
+create table if not exists public.onn_tuning_windows (
+  id           bigint generated always as identity primary key,
+  opened_at    timestamptz not null default now(),
+  until_at     timestamptz not null,
+  note         text,
+  closed_at    timestamptz,
+  held_back_at timestamptz,          -- set the first time the window actually held back an alert
+  constraint onn_tuning_len check (until_at > opened_at and until_at <= opened_at + interval '8 hours')
+);
+alter table public.onn_tuning_windows enable row level security;
+revoke all on public.onn_tuning_windows from public, anon, authenticated, service_role;
+
+create or replace function public.eg_onn_open_tuning_window(p_minutes int, p_note text default null)
+returns table(window_until timestamptz, window_note text)
+language plpgsql security definer set search_path = public as $$
+declare u timestamptz; n text := nullif(left(coalesce(p_note, ''), 200), '');
+begin
+  if p_minutes is null or p_minutes < 15 or p_minutes > 480 then raise exception 'minutes must be between 15 and 480: nothing opened'; end if;
+  update public.onn_tuning_windows set closed_at = now() where closed_at is null;
+  u := now() + make_interval(mins => p_minutes);
+  insert into public.onn_tuning_windows (until_at, note) values (u, n);
+  perform public.eg_onn_mail(E'\U0001F527 EyeGuard \u2014 Dad opened a tuning window on the Onn TV box',
+    '<p><b>Until ' || to_char(u at time zone 'utc', 'YYYY-MM-DD HH24:MI') || ' UTC the "developer options / USB debugging on for over 60 minutes" alerts are paused.</b></p>'
+    || '<p>Every other change (apps, Magisk modules, root grants, the APK, a missing report, usage access) still alerts.</p>'
+    || coalesce('<p>Note: ' || public.eg_onn_esc(n) || '</p>', ''));
+  return query select u, n;
+end $$;
+revoke execute on function public.eg_onn_open_tuning_window(int, text) from public, anon, authenticated, service_role;
+
+create or replace function public.eg_onn_close_tuning_window() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from public.onn_tuning_windows where closed_at is null and until_at > now()) then
+    update public.onn_tuning_windows set closed_at = now() where closed_at is null;
+    perform public.eg_onn_mail(E'\u2705 EyeGuard \u2014 the Onn tuning window was closed',
+      '<p>The "developer options / USB debugging on for over 60 minutes" alerts are active again.</p>');
+  end if;
+end $$;
+revoke execute on function public.eg_onn_close_tuning_window() from public, anon, authenticated, service_role;
+
 create or replace function public.eg_onn_state(p_token text, p_info jsonb)
 returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
 declare
   s public.onn_tamper; b record; cur jsonb; diffs text[] := '{}'; odd text := null; nn text; sig text;
-  appr text[]; ver text; n_seq bigint; n_boot bigint; n_up bigint; n_nonce text; added text; removed text; n_adb timestamptz; n_dev timestamptz; n_usage int;
+  appr text[]; ver text; n_seq bigint; n_boot bigint; n_up bigint; n_nonce text; added text; removed text; n_adb timestamptz; n_dev timestamptz; n_usage int; tuning boolean := false;
 begin
   if p_token is null or length(p_token) < 32 or length(p_token) > 256
      or not exists (select 1 from public.onn_auth where token_sha256 = encode(digest(p_token, 'sha256'), 'hex')) then
@@ -103,8 +149,16 @@ begin
        and not coalesce(case when jsonb_typeof(p_info->'root_age_s') = 'number' then (p_info->>'root_age_s')::numeric between 0 and 900 else false end, false) then
       diffs := diffs || 'the root-side report (Magisk modules, root grants) is missing, unreadable or older than 15 minutes'::text;
     end if;
-    if n_adb < now() - interval '60 minutes' then diffs := diffs || 'USB/network debugging has been on for over 60 minutes'::text; end if;
-    if n_dev < now() - interval '60 minutes' then diffs := diffs || 'developer options have been on for over 60 minutes'::text; end if;
+    -- Dad's tuning window holds back ONLY these two duration alerts (see the top of this section); nothing else.
+    tuning := exists (select 1 from public.onn_tuning_windows w where w.closed_at is null and w.until_at > now());
+    if n_adb < now() - interval '60 minutes' then
+      if tuning then update public.onn_tuning_windows set held_back_at = coalesce(held_back_at, now()) where closed_at is null and until_at > now();
+      else diffs := diffs || 'USB/network debugging has been on for over 60 minutes'::text; end if;
+    end if;
+    if n_dev < now() - interval '60 minutes' then
+      if tuning then update public.onn_tuning_windows set held_back_at = coalesce(held_back_at, now()) where closed_at is null and until_at > now();
+      else diffs := diffs || 'developer options have been on for over 60 minutes'::text; end if;
+    end if;
     if n_usage >= 2 then diffs := diffs || 'the monitor lost usage access'::text; end if;
   end if;
 
@@ -205,6 +259,8 @@ select
   not has_function_privilege('service_role', 'public.eg_onn_set_baseline()', 'execute')       as baseline_locked_service,
   not has_table_privilege('anon', 'public.onn_tamper', 'select')                              as state_not_anon_readable,
   (select count(*) = 1 from cron.job where jobname = 'eyeguard-onn-tamper')                   as job_scheduled,
-  exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'onn_approved' and column_name = 'apk_sha256') as approved_has_apk;
+  exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'onn_approved' and column_name = 'apk_sha256') as approved_has_apk,
+  not has_function_privilege('anon', 'public.eg_onn_open_tuning_window(int, text)', 'execute') and not has_function_privilege('authenticated', 'public.eg_onn_open_tuning_window(int, text)', 'execute')
+    and not has_function_privilege('service_role', 'public.eg_onn_open_tuning_window(int, text)', 'execute') and not has_table_privilege('anon', 'public.onn_tuning_windows', 'select') as tuning_window_dad_only;
 -- AFTER app 0.4.0 has reported (about 6 minutes after install), and after the apps are final:
 --   select * from public.eg_onn_set_baseline();

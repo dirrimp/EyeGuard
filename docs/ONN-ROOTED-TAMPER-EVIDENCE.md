@@ -73,4 +73,20 @@ The module list hash and Magisk's superuser grants (`/data/adb/magisk.db`) canno
 ## Rollout
 A first: spike what the app can read, then PR (app + SQL + tests), Dad approves, build, Jonah signs, Dad adds the `onn_approved` row,
 install with Jonah at the TV, Dad records the baseline. Then B. Each alert needs a test showing it fires (change one value) and that a
-normal day stays silent. Nothing here removes or loosens an existing alert.
+normal day stays silent. Nothing here removes or loosens an existing alert, except the tuning window below, which is a reviewed, narrow exception.
+
+## Tuning window (2026-12-09; REDUCES COVERAGE, narrowly; needs Jonah's and Dad's written approval)
+Why: Jonah tunes the box often and has to leave developer options (and sometimes USB debugging) on for more than an hour. The "on for over
+60 minutes" alerts then mail Dad and Jada for a planned session. Raising the 60 minutes, or dropping the alerts, would also hide a real one, so
+neither is done. Instead the SERVER holds the alerts back only while Dad has an open, time-limited window.
+- **Who opens it:** Dad, in the Supabase SQL editor: `select * from public.eg_onn_open_tuning_window(240, 'tuning the decoder');` (15 to 480 minutes, one open
+  window at a time; opening another replaces it). Close early: `select public.eg_onn_close_tuning_window();`. The box, the anon key, signed-in users
+  and the service role cannot call either (execute revoked; the table is not readable by them). The box cannot extend or detect a window.
+- **What is held back:** only "USB/network debugging has been on for over 60 minutes" and "developer options have been on for over 60 minutes".
+- **What still alerts during a window:** every other difference: apps, Magisk modules, root grants, SELinux/boot facts, APK hash, the config file hash,
+  a missing or stale root report, usage access lost, replays, a second sender. A tuning session that changes the box therefore still emails.
+- **Visible:** opening and closing each mail Dad and Jada. `onn_tuning_windows` keeps every window (opened, until, note, closed, first time it held
+  something back). Dad's SQL history is the audit trail.
+- **Ends by itself:** after `until_at` the alerts apply again at the next report; if the setting is still on, the normal alert fires then.
+- **Honest limit:** inside a window, someone who turned developer options on for a bad reason is not told about THAT alone. Their next move (a new app,
+  module or grant, a different APK) still is. The cap is 8 hours per window and Dad decides each time.
