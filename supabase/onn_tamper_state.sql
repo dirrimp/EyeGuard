@@ -86,15 +86,23 @@ begin
     for b in select key, value from public.onn_baseline order by key loop
       cur := p_info->b.key;
       if cur is not distinct from b.value then continue; end if;
-      if b.key = 'packages' and jsonb_typeof(cur) = 'array' then
+      if b.key in ('packages', 'root_modules', 'root_su') and jsonb_typeof(cur) = 'array' and jsonb_typeof(b.value) = 'array' then
         select string_agg(x, ', ' order by x) into added from (select jsonb_array_elements_text(cur) except select jsonb_array_elements_text(b.value)) t(x);
         select string_agg(x, ', ' order by x) into removed from (select jsonb_array_elements_text(b.value) except select jsonb_array_elements_text(cur)) t(x);
-        if added is not null then diffs := diffs || ('apps added or re-enabled: ' || left(added, 600)); end if;
-        if removed is not null then diffs := diffs || ('apps removed or disabled: ' || left(removed, 600)); end if;
+        if added is not null then diffs := diffs || (case b.key when 'packages' then 'apps added or re-enabled: '
+          when 'root_modules' then 'Magisk modules added or changed (id:hash): ' else 'root grants added or changed (uid:policy): ' end || left(added, 600)); end if;
+        if removed is not null then diffs := diffs || (case b.key when 'packages' then 'apps removed or disabled: '
+          when 'root_modules' then 'Magisk modules removed or changed (id:hash): ' else 'root grants removed or changed (uid:policy): ' end || left(removed, 600)); end if;
       else
         diffs := diffs || (b.key || ': expected ' || left(b.value #>> '{}', 100) || ', now ' || coalesce(left(cur #>> '{}', 100), 'not reported'));
       end if;
     end loop;
+    -- Phase C: once the baseline holds the root-side report, a missing, unreadable or stale report is itself a difference
+    -- (the reporter module was removed, disabled or stopped). Reports from before Phase C (no baseline key) are not affected.
+    if exists (select 1 from public.onn_baseline where key = 'root_modules')
+       and not coalesce(case when jsonb_typeof(p_info->'root_age_s') = 'number' then (p_info->>'root_age_s')::numeric between 0 and 900 else false end, false) then
+      diffs := diffs || 'the root-side report (Magisk modules, root grants) is missing, unreadable or older than 15 minutes'::text;
+    end if;
     if n_adb < now() - interval '60 minutes' then diffs := diffs || 'USB/network debugging has been on for over 60 minutes'::text; end if;
     if n_dev < now() - interval '60 minutes' then diffs := diffs || 'developer options have been on for over 60 minutes'::text; end if;
     if n_usage >= 2 then diffs := diffs || 'the monitor lost usage access'::text; end if;
@@ -172,10 +180,13 @@ declare f jsonb; at timestamptz;
 begin
   select t.facts, t.received_at into f, at from public.onn_tamper t where t.id = 1;
   if f is null or now() - at > interval '15 minutes' then raise exception 'no fresh report from the TV box: nothing recorded'; end if;
+  if exists (select 1 from jsonb_each(f) e where e.key in ('root_modules','root_su','root_vdec') and e.value = '"unreadable"'::jsonb) then
+    raise exception 'the root-side report is unreadable (is the onn_report module installed and running?): nothing recorded';
+  end if;
   delete from public.onn_baseline where true;
   insert into public.onn_baseline (key, value)
     select e.key, e.value from jsonb_each(f) e
-    where e.key in ('vbstate','flash_locked','sf_offset','magisk','su','apk_sha256','config_sha256','private_dns','vpn','a11y','listener_ok','packages');
+    where e.key in ('vbstate','flash_locked','sf_offset','magisk','su','apk_sha256','config_sha256','private_dns','vpn','a11y','listener_ok','packages','root_modules','root_su','root_vdec');
   update public.onn_tamper set alerted_sig = null, mailed_at = null where id = 1;
   perform public.eg_onn_close('onn_tamper');
   return query select o.key, case when o.key = 'packages' then jsonb_array_length(o.value) || ' apps' else o.value #>> '{}' end
