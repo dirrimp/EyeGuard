@@ -17,8 +17,18 @@ classify() {
       for (i = 1; i <= n; i++) if (p[i] != "" && index($0, p[i])) { print ts " " p[i]; break } }'
 }
 
-case "${SSH_ORIGINAL_COMMAND-}" in
-  list) printf '%s\n' list head hashes procs jobs power session-log deploy-log queue ;;
+NAMES="list head hashes procs jobs power session-log deploy-log queue"
+
+# Which fixed check was asked for. The caller's text is only compared; `name` is always one of our own words.
+name=unknown
+for n in $NAMES; do [ "${SSH_ORIGINAL_COMMAND-}" = "$n" ] && name=$n; done
+# Dad's safeguard: every use is recorded on this machine before anything runs. No record, no check.
+from=${SSH_CLIENT-${SSH_CONNECTION-}}; from=${from%% *}
+case $from in ''|*[!0-9a-fA-F.:]*) from=unknown ;; esac
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $from $name" >> "$HOME/Library/Logs/eyeguard-server-checks.log" || { echo "cannot record this use; refusing" >&2; exit 73; }
+
+case $name in
+  list) printf '%s\n' $NAMES ;;
   head)
     git -c safe.directory="$LIVE" -C "$LIVE" rev-parse HEAD
     echo "changed files:"; git --no-optional-locks -c safe.directory="$LIVE" -C "$LIVE" status --porcelain ;;
@@ -26,7 +36,12 @@ case "${SSH_ORIGINAL_COMMAND-}" in
     cd "$LIVE" || exit 1
     find eyeguard -maxdepth 1 -name '*.py' -exec shasum -a 256 {} +
     shasum -a 256 run_agent.py config.yaml eyeguard/clip_assets/text_features.npz models/clip_vision.onnx models/clip_meta.json "$NUDE" ;;
-  procs) ps -axo user=,pid=,lstart=,command= | grep -E 'run_agent\.py|eyeguard\.session_watcher|eyeguard\.deploy_watcher' | grep -v grep ;;
+  procs)   # user, pid, start time and which monitor: only Python processes, and never their command line
+    ps -axo user=,pid=,lstart=,command= | awk '$8 ~ /python[0-9.]*$/ {
+      name = ""
+      if ($0 ~ /\/run_agent\.py$/) name = "run_agent.py"
+      else if ($9 == "-m" && ($10 == "eyeguard.session_watcher" || $10 == "eyeguard.deploy_watcher")) name = $10
+      if (name != "") print $1, $2, $3, $4, $5, $6, $7, name }' ;;
   jobs)
     for j in com.eyeguard.sessionwatcher com.eyeguard.deploywatcher; do
       echo "== $j"; launchctl print "system/$j" 2>/dev/null | grep -E '^[[:space:]]*(state|runs|last exit code|pid) =' ; done ;;
