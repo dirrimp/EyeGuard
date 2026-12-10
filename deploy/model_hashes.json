@@ -1,0 +1,5 @@
+{
+  "models/clip_vision.onnx": "sha256:5d4d40be92ee2cb62eea6599a9e23b06bb7f8843bb4e5f94a4bbc4b19e055290",
+  "models/clip_meta.json": "sha256:b4d98cbf502b3e7c8a3fcc35037ff76bb47b199a95e8b44932e4da5cee0e614e",
+  "/Applications/EyeGuard.app/Contents/Resources/python/lib/python3.12/site-packages/nudenet/320n.onnx": "sha256:c15d8273adad2d0a92f014cc69ab2d6c311a06777a55545f2c4eb46f51911f0f"
+}

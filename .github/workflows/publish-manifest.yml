@@ -25,6 +25,9 @@ on:
     paths:
       - "eyeguard/**.py"
       - "run_agent.py"
+      - "config.yaml"
+      - "eyeguard/clip_assets/**"
+      - "deploy/model_hashes.json"
 
 jobs:
   publish-manifest:

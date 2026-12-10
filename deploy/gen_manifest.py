@@ -34,6 +34,8 @@ def _covered_files() -> list[str]:
     """Relative paths (from REPO_ROOT / the deployed CODE tree) to hash."""
     rel_paths = [f"eyeguard/{p.name}" for p in sorted((REPO_ROOT / "eyeguard").glob("*.py"))]
     rel_paths.append("run_agent.py")
+    # The settings and the CLIP prompt vectors decide what gets flagged, so they are checked like code (2026-12-10).
+    rel_paths += ["config.yaml", "eyeguard/clip_assets/text_features.npz"]
     return rel_paths
 
 
@@ -53,6 +55,9 @@ def main():
                   f"from manifest", file=sys.stderr)
             continue
         files[rel_path] = f"sha256:{digest}"
+    # Model files are not in git (hundreds of MB), so CI cannot hash them: their hashes are pinned here and
+    # change only by a reviewed PR. An absolute path is checked where it is (the NudeNet model in the app bundle).
+    files.update(json.loads((REPO_ROOT / "deploy" / "model_hashes.json").read_text()))
 
     print(json.dumps({"version": version, "files": files}, indent=2))
 
