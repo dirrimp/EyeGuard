@@ -28,6 +28,7 @@ on:
 jobs:
   publish-g11-manifest:
     runs-on: ubuntu-latest
+    environment: publish   # holds SUPABASE_SERVICE_ROLE_KEY; Dad limits it to main (docs/SERVICE-KEY-ENVIRONMENT.md)
     steps:
       - uses: actions/checkout@v4
       - name: Publish manifest for this commit
@@ -36,7 +37,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "::error::SUPABASE_SERVICE_ROLE_KEY secret is not set (repo Settings > Secrets and variables > Actions)."
+            echo "::error::SUPABASE_SERVICE_ROLE_KEY secret is not set in the publish environment (docs/SERVICE-KEY-ENVIRONMENT.md)."
             exit 1
           fi
           BODY="$(python3 - "$GITHUB_SHA" <<'PY'

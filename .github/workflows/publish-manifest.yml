@@ -14,12 +14,10 @@ name: Publish release manifest
 # working on this codebase. Same admin-trust boundary as everywhere else
 # in this project (the Supabase SQL editor, this key) -- Dad, never Jonah.
 #
-# One-time setup (Dad only): repo Settings -> Secrets and variables ->
-# Actions -> New repository secret, name it exactly
-# SUPABASE_SERVICE_ROLE_KEY, value from the Supabase dashboard (Project
-# Settings -> API -> service_role, "reveal"). Requires repo admin access to
-# add -- after that, this workflow needs no further manual steps, ever,
-# for as long as the secret stays valid.
+# One-time setup (Dad only): the secret is an ENVIRONMENT secret in the
+# `publish` environment, which only `main` may use. It must NOT also exist as a
+# repository secret: any branch can read a repository secret.
+# Steps: docs/SERVICE-KEY-ENVIRONMENT.md.
 
 on:
   push:
@@ -31,6 +29,7 @@ on:
 jobs:
   publish-manifest:
     runs-on: ubuntu-latest
+    environment: publish   # holds SUPABASE_SERVICE_ROLE_KEY; Dad limits it to main (docs/SERVICE-KEY-ENVIRONMENT.md)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,7 +49,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "::error::SUPABASE_SERVICE_ROLE_KEY secret is not set -- add it in repo Settings > Secrets and variables > Actions (see this file's header). Falling back to the manual deploy/publish_manifest.sh step for now."
+            echo "::error::SUPABASE_SERVICE_ROLE_KEY secret is not set -- add it to the publish environment (docs/SERVICE-KEY-ENVIRONMENT.md). Falling back to the manual deploy/publish_manifest.sh step for now."
             exit 1
           fi
           ./deploy/publish_manifest.sh "${{ steps.version.outputs.value }}"
