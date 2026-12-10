@@ -45,10 +45,13 @@ script tried urllib.request directly and every heartbeat failed with
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 import urllib.parse
@@ -485,6 +488,55 @@ def _check_once() -> tuple[bool, bool]:
     return script_tampered, process_down
 
 
+# ---- who can log in to this router (2026-12-10) -----------------------------
+# Fingerprints only; Dad's server compares them with the list he approved (supabase/ssh_key_watch.sql).
+# The two functions below are copies of eyeguard/ssh_watch.py (a test keeps them identical).
+SSH_KEY_FILES = ("/etc/dropbear/authorized_keys", "/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys")
+
+_KEY = re.compile(r"(?:^|\s)((?:ssh|ecdsa|sk)-[A-Za-z0-9@.-]+)\s+([A-Za-z0-9+/]+={0,2})(?=\s|$)")
+def _short(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def parse_line(line: str) -> str | None:
+    """One authorized_keys line -> an entry, or None for a blank or comment line."""
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    m = _KEY.search(line)
+    if m:
+        try:
+            blob = base64.b64decode(m.group(2), validate=True)
+        except (binascii.Error, ValueError):
+            blob = b""
+        if blob:
+            fp = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+            options = line[:m.start(1)].strip()
+            return f"{m.group(1)} SHA256:{fp} opts:{_short(options.encode()) if options else 'none'}"
+    return f"unparsed opts:{_short(line.encode())}"      # still a change if it appears
+
+
+def ssh_facts(key_files=SSH_KEY_FILES) -> dict:
+    keys = []
+    for pattern in key_files:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                text = open(path, errors="replace").read()
+            except OSError:
+                keys.append(f"unreadable opts:{_short(path.encode())}")
+                continue
+            keys += [e for e in map(parse_line, text.splitlines()) if e]
+    config = subprocess.run(["uci", "show", "dropbear"], capture_output=True, timeout=10, check=True).stdout
+    return {"keys": sorted(set(keys)), "config": _short(config)}
+
+
+def _report_ssh():
+    try:
+        _rpc("eg_ssh_report", {"p_source": "router", "p_info": ssh_facts()})
+    except Exception as e:
+        print(f"[router-watcher] ssh report failed: {type(e).__name__}", flush=True)
+
+
 def run():
     print(f"[router-watcher] active, checking every {CHECK_SECONDS}s "
           f"(watched script version: {VERSION})", flush=True)
@@ -499,6 +551,7 @@ def run():
             # every other background watcher in this project.
             print(f"[router-watcher] check raised {e!r} -- continuing",
                   flush=True)
+        _report_ssh()
         time.sleep(CHECK_SECONDS)
 
 

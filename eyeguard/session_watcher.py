@@ -85,6 +85,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import sleep_marker
+from . import ssh_watch
 from .net import opener as _opener
 
 _BASE = Path(__file__).resolve().parent.parent
@@ -758,6 +759,13 @@ class SessionWatcher:
             print(f"[session_watcher] {datetime.now().isoformat()} check raised {e!r} -- continuing",
                   flush=True)
 
+    def _report_ssh(self):
+        """Who can log in over SSH (fingerprints only). Dad's server compares; see supabase/ssh_key_watch.sql."""
+        try:
+            self._rpc("eg_ssh_report", {"p_source": "mac", "p_info": ssh_watch.collect()})
+        except Exception as e:
+            print(f"[session_watcher] {datetime.now().isoformat()} ssh report failed: {type(e).__name__}", flush=True)
+
     # See uploader.py's _FAST_RETRY_BACKOFF -- same schedule, same reasoning.
     # ~32s across 4 attempts, comfortably inside this class's 120s
     # check_seconds so a cycle can never overrun into the next tick.
@@ -813,6 +821,7 @@ class SessionWatcher:
         threading.Thread(target=SleepWatcher(self).run, daemon=True).start()
         while True:
             self._check_and_heartbeat()
+            self._report_ssh()
             time.sleep(self.check_seconds)
 
 
