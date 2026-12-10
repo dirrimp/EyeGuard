@@ -117,7 +117,7 @@ static int cap_open(struct cap *c) {
         b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; b.memory = V4L2_MEMORY_MMAP; b.index = (unsigned)i;
         if (xioctl(c->fd, VIDIOC_QUERYBUF, &b) < 0) FAIL("QUERYBUF");
         c->len[i] = b.length;
-        c->map[i] = mmap(NULL, b.length, PROT_READ, MAP_SHARED, c->fd, b.m.offset);
+        c->map[i] = mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, c->fd, b.m.offset); /* the vendor driver rejects read-only (EINVAL) */
         if (c->map[i] == MAP_FAILED) FAIL("mmap");
         if (xioctl(c->fd, VIDIOC_QBUF, &b) < 0) FAIL("QBUF");
     }
