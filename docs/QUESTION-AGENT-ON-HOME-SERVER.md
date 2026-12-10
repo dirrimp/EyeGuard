@@ -44,3 +44,17 @@ Please comment with one of:
 - **B.** Move only the parts that need no key to the Mac or router (recommended).
 - **C.** B, plus the read-only check scripts.
 - **D.** Yes to keys as in the question, with the three safeguards.
+
+## Follow-up question (2026-12-10): one safeguard Jonah wants changed
+
+Dad answered **D**. D includes safeguard 2, "not offered in the web terminal my phone can open". Jonah now asks to drop that one:
+the agent **would** be offered in that web terminal. It stays in force until Dad says otherwise on this pull request.
+
+**What changes if Dad says yes:** Jonah could give the agent instructions from his phone, including work that uses the keys to the Mac
+and router, and nothing would appear on a screen that screen monitoring watches. The other two safeguards stay (the agent's own account;
+a log of each use of the keys). The log still lives on the server and Dad still cannot see it.
+
+**The agent's view:** this is the safeguard that mostly limits how easily that unseen route can be used. If the answer is yes, I suggest
+getting the key-use log to Dad should be built first.
+
+Please comment **yes** or **no**. Merging is not an answer.
