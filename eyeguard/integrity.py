@@ -73,8 +73,11 @@ def _fetch_manifest(url: str, api_key: str, version: str) -> dict | None:
 
 def _local_hash(base_dir: Path, rel_path: str) -> str | None:
     try:
-        return "sha256:" + hashlib.sha256(
-            (base_dir / rel_path).read_bytes()).hexdigest()
+        digest = hashlib.sha256()
+        with open(base_dir / rel_path, "rb") as f:   # an absolute rel_path replaces base_dir
+            for block in iter(lambda: f.read(1 << 20), b""):   # models are hundreds of MB
+                digest.update(block)
+        return "sha256:" + digest.hexdigest()
     except OSError:
         return None  # missing / unreadable
 

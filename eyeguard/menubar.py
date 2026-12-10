@@ -611,17 +611,18 @@ class EyeGuardApp(rumps.App):
                 # manifest fresh from the server each cycle, rather than
                 # trusting a locally-shipped copy, is what makes this a real
                 # check rather than a check-yourself tautology.
+                # config.yaml is itself one of the checked files, so it must not be able to switch the check
+                # off or slow it down: "enabled" is ignored and the interval is capped.
                 fi_cfg = self.cfg.get("file_integrity", {})
-                if fi_cfg.get("enabled", True):
-                    sb_cfg = self.cfg.get("supabase", {})
-                    threading.Thread(
-                        target=IntegrityWatcher(
-                            uploader, _BASE, sb_cfg.get("url", ""),
-                            sb_cfg.get("api_key", ""),
-                            str(fi_cfg.get("version", "unknown")),
-                            check_seconds=int(fi_cfg.get("check_seconds", 300)),
-                        ).run,
-                        daemon=True).start()
+                sb_cfg = self.cfg.get("supabase", {})
+                threading.Thread(
+                    target=IntegrityWatcher(
+                        uploader, _BASE, sb_cfg.get("url", ""),
+                        sb_cfg.get("api_key", ""),
+                        str(fi_cfg.get("version", "unknown")),
+                        check_seconds=min(max(int(fi_cfg.get("check_seconds", 300)), 30), 300),
+                    ).run,
+                    daemon=True).start()
             else:
                 self._install_uploader(None)
             interval = cap["interval_seconds"]
