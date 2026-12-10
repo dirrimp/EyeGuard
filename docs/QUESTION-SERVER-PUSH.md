@@ -30,3 +30,22 @@ The git service's "push mirror" feature must **not** be used: it overwrites the 
 that it does not have. Only the agent's own new branches are pushed.
 
 Please comment **A**, **B** or **C**.
+
+## Asking again, in plain words (2026-12-10)
+
+You answered "Yes the private git server can push branches". That did not say which of the choices you meant, so please pick one.
+
+**1.** The server may send code changes to GitHub. Jonah clicks one button to turn each into a pull request for you. *(choice A above)*
+
+**2.** The server may send code changes **and open the pull requests itself**. It would use a login from Jonah's account, limited to
+this project, so it could also write comments under Jonah's name. *(choice B above)*
+
+**3.** Neither. Changes keep coming from Jonah's Mac. *(choice C above)*
+
+**A correction to what the first version said:** the agent **can already** write comments under Jonah's name today, from his Mac, because
+it uses his GitHub login there. So choice 2 does not give it a new power; it puts that login on the server as well. It also means a
+comment under Jonah's name does not prove Jonah typed it. Your own account is the one the agent cannot write from.
+
+With 1 or 2, nothing changes the real system until you review and merge it.
+
+Please comment **1**, **2** or **3**.
