@@ -19,8 +19,8 @@ name: Purge old review frames
 # FRAME_PURGE_ENABLED is set to "true" (Settings -> Secrets and variables ->
 # Actions -> Variables). Deleting is permanent, so read a dry run first.
 #
-# SUPABASE_SERVICE_ROLE_KEY is the existing repo Actions secret that
-# publish-manifest.yml already uses. Same boundary: Dad's secret, never in this
+# SUPABASE_SERVICE_ROLE_KEY is the `publish` environment secret that
+# publish-manifest.yml also uses. Same boundary: Dad's secret, never in this
 # repo, never on the monitored Mac, never in a coding session. The log prints
 # counts only (this repo is public, so Actions logs are public).
 
@@ -43,6 +43,7 @@ concurrency:
 jobs:
   purge:
     runs-on: ubuntu-latest
+    environment: publish   # holds SUPABASE_SERVICE_ROLE_KEY; Dad limits it to main (docs/SERVICE-KEY-ENVIRONMENT.md)
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
