@@ -10,7 +10,8 @@ Facts this relies on (verified 2026-12-06, the day this was written the hard way
   Code and config live in `/Library/Application Support/EyeGuard`. `~/Library/Application Support/EyeGuard` is only a build staging area.
 - Never create `~/Library/LaunchAgents/com.eyeguard.monitor.plist`. A copy there shadows the real agent. Symptom: `launchctl list` shows
   `-  1`, `agent.err.log` says `No module named 'eyeguard'`, a "went dark" email arrives.
-- A new Python binary has a new signature, so macOS drops Screen Recording and Accessibility. Re-granting is part of the update.
+- A new Python binary signed with our certificate should keep Screen Recording and Accessibility (not yet seen across a real rebuild). If the eye
+  is gray, re-grant (step 5). The server also mails that the program changed: Dad re-approves it with `eg_agent_build_set_baseline()`.
 
 ## Steps
 1. `cd ~/EyeGuard && git checkout main && git pull`. Check the pin: `grep certifi requirements-bundle.lock.txt`.
@@ -24,7 +25,7 @@ Facts this relies on (verified 2026-12-06, the day this was written the hard way
    eyeguard.uploader, eyeguard.capture` works with `build_bundle/python/bin/python3.12`.
 3. `./build_bundled_app.sh` (about 1.5 GB, writes `~/Library/Application Support/EyeGuard/EyeGuard-bundled.app`).
    Keep a rollback copy: `cp -R /Applications/EyeGuard.app ~/EyeGuard-previous.app`.
-4. `./deploy_bundle.sh`. It refuses, before changing anything, if the real plist is missing, a user plist would shadow it, the bundle has
+4. `./deploy_bundle.sh`. It first signs the staged app with the `EyeGuard Signing` certificate (`docs/MAC-STABLE-SIGNING.md`). It refuses, before changing anything, if the real plist is missing, a user plist would shadow it, the bundle has
    dev packages, or no bundle was built. Otherwise it stops the agent, swaps the app, restarts the existing agent.
 5. Re-grant. System Settings > Privacy & Security > Screen Recording: remove (-) every EyeGuard/python row; add (+, Cmd+Shift+G)
    `/Applications/EyeGuard.app` and `/Applications/EyeGuard.app/Contents/Resources/python/bin/python3.12`. Accessibility: remove and re-add `python3.12`.

@@ -27,6 +27,11 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+if codesign -d -r- "$PYBIN" 2>&1 | grep -q 'certificate'; then
+  echo "The interpreter is signed with our certificate; this ad-hoc script would undo that. Use deploy/sign_bundle.sh." >&2
+  exit 1
+fi
+
 echo "== 1/6: backing up current binary =="
 cp "$PYBIN" "$BACKUP"
 

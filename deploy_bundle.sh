@@ -24,6 +24,10 @@ for bad in transformers torch huggingface_hub tokenizers; do
   [ ! -d "$SRC"/Contents/Resources/python/lib/python3.12/site-packages/"$bad" ] || { echo "Bundle contains dev-only $bad." >&2; exit 1; }
 done
 
+# sign the STAGED copy with our certificate before anything is stopped (docs/MAC-STABLE-SIGNING.md)
+SIGN="${EG_SIGN:-$(cd "$(dirname "$0")" && pwd)/deploy/sign_bundle.sh}"
+"$SIGN" "$SRC" || { echo "Signing failed - nothing was stopped or replaced." >&2; exit 1; }
+
 echo "==> Stopping the current agent"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 sleep "${EG_SLEEP:-1}"
@@ -41,7 +45,7 @@ rm -rf "$SRC"
 
 cat <<MSG
 
-Done. The new Python has a new signature, so macOS drops the old grants. The eye stays GRAY until you do this:
+Done. If the old app was not yet signed with our certificate, macOS drops the old grants and the eye stays GRAY until you do this:
  System Settings > Privacy & Security > Screen Recording: remove (-) every EyeGuard/python row, then add (+, Cmd+Shift+G):
    $DST
    $DST/Contents/Resources/python/bin/python3.12

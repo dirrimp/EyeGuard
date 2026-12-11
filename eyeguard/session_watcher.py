@@ -84,6 +84,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from . import agent_build
 from . import sleep_marker
 from . import ssh_watch
 from .net import opener as _opener
@@ -766,6 +767,15 @@ class SessionWatcher:
         except Exception as e:
             print(f"[session_watcher] {datetime.now().isoformat()} ssh report failed: {type(e).__name__}", flush=True)
 
+    def _report_build(self):
+        """Which program the monitor runs as (a fingerprint). Dad's server compares; see supabase/mac_agent_build.sql."""
+        try:
+            h = agent_build.cdhash(_monitor_agent_pid())
+            if h:
+                self._rpc("eg_agent_build_report", {"p_cdhash": h})
+        except Exception as e:
+            print(f"[session_watcher] {datetime.now().isoformat()} build report failed: {type(e).__name__}", flush=True)
+
     # See uploader.py's _FAST_RETRY_BACKOFF -- same schedule, same reasoning.
     # ~32s across 4 attempts, comfortably inside this class's 120s
     # check_seconds so a cycle can never overrun into the next tick.
@@ -821,6 +831,7 @@ class SessionWatcher:
         threading.Thread(target=SleepWatcher(self).run, daemon=True).start()
         while True:
             self._check_and_heartbeat()
+            self._report_build()
             self._report_ssh()
             time.sleep(self.check_seconds)
 
