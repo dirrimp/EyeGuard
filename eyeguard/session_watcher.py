@@ -770,7 +770,7 @@ class SessionWatcher:
     def _report_build(self):
         """Which program the monitor runs as (a fingerprint). Dad's server compares; see supabase/mac_agent_build.sql."""
         try:
-            h = agent_build.cdhash(_monitor_agent_pid())
+            h = agent_build.cdhash(agent_build.monitor_pid())
             if h:
                 self._rpc("eg_agent_build_report", {"p_cdhash": h})
         except Exception as e:

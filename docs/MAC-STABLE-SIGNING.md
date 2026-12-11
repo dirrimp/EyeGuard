@@ -16,7 +16,7 @@ way: it is sent by software on the Mac, which someone with full control of the M
 
 ## What it does not claim
 - Why the permission was lost on 10 December is **not known**. Number 2 stops rebuilds from causing it; number 1 covers every other cause.
-- The fingerprint report reads the first process whose command names `run_agent.py`; a deliberate decoy process could satisfy it.
+- The fingerprint report reads the first process started exactly as the launch agent starts the monitor; a deliberate decoy started the same way could satisfy it.
 - The signing steps have been tested against a stand-in for Apple's tool only. Step 4 below is the first real test.
 
 ## Order of rollout

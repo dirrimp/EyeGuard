@@ -35,7 +35,9 @@ sleep "${EG_SLEEP:-1}"
 echo "==> Installing EyeGuard.app to $DST (admin password)"
 $SUDO rm -rf "$DST"
 $SUDO cp -R "$SRC" "$DST"
-$SUDO chown -R "$(id -un)":staff "$DST" 2>/dev/null || true
+# locked at once, as install_app.sh and the deploy watcher do: with a stable signature a swapped interpreter would keep the grants
+$SUDO chown -R root:wheel "$DST" 2>/dev/null || true
+$SUDO chmod -R go-w "$DST" 2>/dev/null || true
 
 echo "==> Restarting the existing agent ($REAL_PLIST)"
 launchctl bootstrap "gui/$(id -u)" "$REAL_PLIST" 2>/dev/null || launchctl kickstart -k "gui/$(id -u)/$LABEL"

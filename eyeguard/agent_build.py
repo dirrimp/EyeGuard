@@ -7,9 +7,21 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import subprocess
 
 _CS_OPS_CDHASH = 5
 _CDHASH_LEN = 20
+# The monitor exactly as /Library/LaunchAgents starts it. Looser matching would report an editor or a search that merely
+# names run_agent.py, and mail a "program changed" false alarm.
+MONITOR_PATTERN = r"python3\.12 /Library/Application Support/EyeGuard/run_agent\.py$"
+
+
+def monitor_pid() -> int | None:
+    try:
+        out = subprocess.run(["pgrep", "-f", MONITOR_PATTERN], capture_output=True, text=True, timeout=10).stdout.split()
+        return int(out[0]) if out else None
+    except Exception:
+        return None
 
 
 def cdhash(pid: int | None, csops=None) -> str | None:
