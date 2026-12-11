@@ -34,8 +34,10 @@ check("failed call, empty hash or no process report nothing", [agent_build.cdhas
 sw = (ROOT / "eyeguard/session_watcher.py").read_text()
 check("session watcher reports each cycle, from the monitor's pid", "            self._report_build()\n            self._report_ssh()\n" in sw
       and "agent_build.cdhash(agent_build.monitor_pid())" in sw)
-import re, plistlib  # noqa: E402
-args = plistlib.loads((ROOT / "deploy/com.eyeguard.monitor.plist").read_bytes())["ProgramArguments"]
+import re  # noqa: E402
+# not plistlib: the file has a comment macOS accepts and a strict XML reader refuses
+block = re.search(r"<key>ProgramArguments</key>\s*<array>(.*?)</array>", (ROOT / "deploy/com.eyeguard.monitor.plist").read_text(), re.S).group(1)
+args = re.findall(r"<string>(.*?)</string>", block)
 m = re.compile(agent_build.MONITOR_PATTERN)
 check("the lookup matches the command the launch agent runs", bool(m.search(" ".join(args))), args)
 check("and not an editor, a search or another copy", not any(m.search(c) for c in (
