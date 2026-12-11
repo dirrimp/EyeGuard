@@ -43,6 +43,9 @@ build as needing video:
 - **"Video capture stopped"**: TV on and most requested copies missing for 15 minutes. A build or box that stops sending these counts also alerts.
 - **"Video capture only sees black"**: TV on and almost all copies black for 30 minutes.
 
+The server also checks that copies asked plus copies skipped keeps up with the screenshots taken. **A monitor that simply stops asking
+therefore counts as "capture stopped"**, not as nothing to report.
+
 ## What does not change
 All current alerts, including "only seeing black", keep working on screenshots exactly as now. So **that email will still arrive during SmartTube
 and Jellyfin even though the video copy is watching.** Quietening it later would reduce an alert: a separate pull request marked
@@ -51,6 +54,11 @@ and Jellyfin even though the video copy is watching.** Quietening it later would
 ## Risks and limits
 - **More root code that can see the screen.** A fault or tampering there could expose it. It is reviewed in a pull request, and the root report
   (`docs/ONN-PHASE-C-ROOT-FACTS.md`) lists every module with a fingerprint, so adding or editing the helper alerts you. You would record a new baseline.
+- **Who the helper trusts.** It identifies the monitor by its app user id. Someone who removes the monitor and installs another app under the
+  same name could receive copies; removing the monitor raises today's alerts.
+- **The capture device is open to every user on the box by file permission** (`/dev/video12`, as shipped). Android's security policy should stop
+  ordinary apps; that has not been tested and is one of the checks below.
+- **A flagged picture from the video copy is smaller** (320x180) than a screenshot. It is blurred either way.
 - **A rooted box can still lie.** Someone with root can feed the monitor a harmless picture. This is detection, not proof.
 - **A system update could break it.** You would get "Video capture stopped".
 - **A bad module can stop the box from starting.** How to remove it in that case must be written down and tried before install.
@@ -61,11 +69,16 @@ and Jellyfin even though the video copy is watching.** Quietening it later would
 1. Dad answers both questions.
 2. Checks at the TV, before any real code:
    - **Picture correct:** play a test card with known coloured corners; the helper reports each corner's average colour (numbers only).
+   - **No other app can open the capture device:** an ordinary test app must be refused.
    - **No stutter with the detector running:** 30 minutes of 4K with capture and detection every 15 s. Any visible glitch, any change in picture
      quality, or clearly more missed frames than a quiet run means **stop** (Jonah's rule).
 3. Pull request with the helper, app and SQL, with tests, including that each new alert fires and a normal day stays silent.
 4. Dad merges and runs the SQL. IT builds (two identical builds), Jonah signs, Dad approves the build.
 5. Install at the TV, restart test, a week of watching, then Dad records the new baseline and switches "needs video" on.
+
+## Undoing it
+Remove the module and install the previous build. Switching "needs video" off again, and dropping the two new alerts, reduces what you get,
+so it needs Jonah's and your written approval.
 
 ## If the answer is no
 Video on the box stays unseen. The choices are to accept that, or to limit or remove video apps there.
