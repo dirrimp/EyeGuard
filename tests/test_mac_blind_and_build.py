@@ -46,10 +46,10 @@ check("and not an editor, a search or another copy", not any(m.search(c) for c i
 print("B. signing script (fake codesign)")
 
 
-def sign(requirement, flags="(runtime)", app_dir="EyeGuard.app"):
+def sign(requirement, flags="(runtime)", app_dir="EyeGuard.app", imports_rc=0):
     with tempfile.TemporaryDirectory() as d:
         py = Path(d) / app_dir / "Contents/Resources/python/bin"; py.mkdir(parents=True)
-        (py / "python3.12").write_text('#!/bin/sh\necho "$*" >> "%s/pycalls"\n' % d); (py / "python3.12").chmod(0o755)
+        (py / "python3.12").write_text('#!/bin/sh\necho "$*" >> "%s/pycalls"\ncase "$*" in *"import Quartz"*) exit %d;; esac\n' % (d, imports_rc)); (py / "python3.12").chmod(0o755)
         cs = Path(d) / "codesign"
         cs.write_text('#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1" in\n -d) echo \'designated => %s\';;\n -dvvv) echo "flags=0x10000%s"; echo CDHash=%s;;\nesac\n'
                       % (d, requirement, flags, "c" * 40))
@@ -68,6 +68,8 @@ first = calls.splitlines()[0]
 check("interpreter signed first, hardened, with our identity", "--options runtime" in first and "--sign T" in first and first.endswith("python3.12"), first)
 check("caches are built, never-rewrite, before sealing", "compileall" in r.pycalls and "unchecked-hash" in r.pycalls)
 check("the finished app is verified", "--verify --strict" in calls)
+check("the signed interpreter is made to load the monitor's libraries", "import Quartz, onnxruntime" in r.pycalls)
+check("refuses if the signed interpreter cannot load them", sign(CERT, imports_rc=1)[0].returncode != 0)
 check("refuses a hash-only requirement", sign('cdhash H"ab"')[0].returncode != 0)
 check("refuses an empty requirement", sign("")[0].returncode != 0)
 check("refuses if the hardened runtime is lost", sign(CERT, flags="(adhoc)")[0].returncode != 0)

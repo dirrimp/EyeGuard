@@ -43,4 +43,6 @@ done
 info="$("$CODESIGN" -dvvv "$PY" 2>&1)"
 case "$info" in *'(runtime)'*) ;; *) echo "FAILED: the interpreter lost the hardened runtime" >&2; exit 1 ;; esac
 "$CODESIGN" --verify --strict "$APP" || { echo "FAILED: the signed app does not verify" >&2; exit 1; }
+# the signed interpreter must still load what the monitor needs, or switching to it would leave the Mac unmonitored
+"$PY" -B -c "import Quartz, onnxruntime, numpy, PIL, mss, rumps" || { echo "FAILED: the signed interpreter cannot load the monitor's libraries" >&2; exit 1; }
 printf '%s\n' "$info" | grep '^CDHash='

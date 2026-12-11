@@ -14,7 +14,7 @@ Facts this relies on (verified 2026-12-06, the day this was written the hard way
   is gray, re-grant (step 5). The server also mails that the program changed: Dad re-approves it with `eg_agent_build_set_baseline()`.
 
 ## Steps
-1. `cd ~/EyeGuard && git checkout main && git pull`. Check the pin: `grep certifi requirements-bundle.lock.txt`.
+1. In a clone of the repo (if there is none: `git clone https://github.com/dirrimp/EyeGuard ~/EyeGuard`): `cd ~/EyeGuard && git checkout main && git pull`. Check the pin: `grep certifi requirements-bundle.lock.txt`.
 2. Prepare the tree. Use the live Python as the source, then remove anything not in the lock file (the live bundle may still carry
    dev packages from before #142):
    ```

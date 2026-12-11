@@ -17,7 +17,7 @@ way: it is sent by software on the Mac, which someone with full control of the M
 ## What it does not claim
 - Why the permission was lost on 10 December is **not known**. Number 2 stops rebuilds from causing it; number 1 covers every other cause.
 - The fingerprint report reads the first process started exactly as the launch agent starts the monitor; a deliberate decoy started the same way could satisfy it.
-- The signing steps have been tested against a stand-in for Apple's tool only. Step 4 below is the first real test.
+- Signing has run on Jonah's Mac on a copy of the app. Whether the permissions survive a later rebuild has not been seen.
 
 ## Order of rollout
 1. **Dad** runs `supabase/mac_blind_repeat.sql` and `supabase/mac_agent_build.sql`. Every result column should be `true`.
@@ -27,14 +27,16 @@ way: it is sent by software on the Mac, which someone with full control of the M
 4. **Jonah makes the certificate and tries it on a copy** (nothing live changes):
    - Keychain Access > Certificate Assistant > Create a Certificate. Name `EyeGuard Signing`, type Self-Signed Root, certificate type Code Signing.
    - ```
-     cd ~/EyeGuard && git pull
+     git clone --depth 1 https://github.com/dirrimp/EyeGuard ~/eg-signtest/repo && cd ~/eg-signtest/repo
      ditto /Applications/EyeGuard.app ~/eg-signtest/EyeGuard.app && ./deploy/sign_bundle.sh ~/eg-signtest/EyeGuard.app
      ```
    - When the keychain asks, choose **Allow**, not "Always Allow", so every future signing asks again.
    - It must print two `ok:` lines naming a certificate. If it says no identity was found, open the certificate, Trust, set Code Signing to
-     Always Trust, and run it again. Anything else: stop. Then `rm -rf ~/eg-signtest`.
+     Always Trust, and run it again. Anything else: stop. Then `rm -rf ~/eg-signtest/EyeGuard.app` (keep `repo` for step 5).
+   - Tested on Jonah's Mac 2026-12-11: both `ok:` lines.
 5. **Switch over, after telling Dad** (the Mac is unmonitored until the last line is done):
    ```
+   cd ~/eg-signtest/repo && git pull
    ditto /Applications/EyeGuard.app "$HOME/Library/Application Support/EyeGuard/EyeGuard-bundled.app"
    ./deploy_bundle.sh
    ```
