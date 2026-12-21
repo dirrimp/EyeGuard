@@ -1,0 +1,12 @@
+{
+  "_about": "canary_url MUST go through nginx (the vhost name), never straight to port 8085, or it proves nothing. Config for g11/yattee/yattee_log.py (mode 600, owner yattee-log). supabase_url/anon_key/device_token: the same values the MDM poller already uses (/opt/kev/mdm); never paste them into chat. explicit_terms: copy the list from the router's /etc/eyeguard/phone.json so all monitors judge alike. clients: the address each phone shows up as at the Yattee vhost; WireGuard peers have fixed addresses, a home-Wi-Fi phone needs a DHCP reservation.",
+  "supabase_url": "https://REPLACE.supabase.co",
+  "anon_key": "REPLACE",
+  "device_token": "REPLACE-64-HEX",
+  "log_path": "/var/log/yattee/access.log",
+  "canary_url": "https://yattee.orthanc.me/health",
+  "state_dir": "/opt/kev/yattee/state",
+  "own_log": "/opt/kev/yattee/yattee-log.log",
+  "clients": {"10.1.0.5": "Jada's iPhone", "10.1.0.3": "Jonah's iPhone"},
+  "explicit_terms": ["REPLACE-with-the-router-list"]
+}
