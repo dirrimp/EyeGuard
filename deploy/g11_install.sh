@@ -43,7 +43,7 @@ PY
 [ -f "$POKE_TEMPLATE" ] || die "deploy/g11-poke.cron not found"
 CRON_LINE="$(sed "s|@MDM_DIR@|$MDM_DIR|g" "$CRON_TEMPLATE" | sed '/^$/d' | head -n1)"
 POKE_LINE="$(sed "s|@MDM_DIR@|$MDM_DIR|g" "$POKE_TEMPLATE" | sed '/^$/d' | head -n1)"
-for f in g11/eg_report.py g11/eg-report.sh g11/mdm/poll.py g11/mdm/hook.py g11/mdm/poke_listener.py; do
+for f in g11/eg_report.py g11/eg-report.sh g11/mdm/poll.py g11/mdm/hook.py g11/mdm/poke_listener.py g11/mdm/safari_denylist.json; do
   [ -f "$REPO/$f" ] || die "$f not found in $REPO (run from a full checkout)"
 done
 
@@ -64,6 +64,7 @@ plan g11/eg-report.sh  "$MDM_DIR/eg-report.sh"  0755
 plan g11/mdm/poll.py   "$MDM_DIR/poll.py"       0755
 plan g11/mdm/hook.py   "$HOOK_DIR/hook.py"      0644
 plan g11/mdm/poke_listener.py "$MDM_DIR/poke_listener.py" 0755
+plan g11/mdm/safari_denylist.json "$MDM_DIR/safari_denylist.json" 0644
 
 CUR="$($CRONTAB_CMD -l 2>/dev/null || true)"
 NEWCRON="$(printf '%s\n' "$CUR" | grep -v -e "$MDM_DIR/poll.py" -e "$MDM_DIR/poke_listener.py" | sed '/^$/d' || true)"
