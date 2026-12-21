@@ -130,8 +130,15 @@ def read_new(log_path, state):
     return data.decode("utf-8", "replace").splitlines(), st
 
 
+def _https(url):
+    """Only https URLs are ever opened (urllib would also open file:// and ftp://)."""
+    if not str(url).startswith("https://"):
+        raise ValueError("only https URLs are allowed")
+    return url
+
+
 def _post(conf, path, body, headers=None, timeout=15):
-    req = urllib.request.Request(conf["supabase_url"].rstrip("/") + path, data=json.dumps(body).encode(), method="POST")
+    req = urllib.request.Request(_https(conf["supabase_url"].rstrip("/") + path), data=json.dumps(body).encode(), method="POST")
     req.add_header("apikey", conf["anon_key"]); req.add_header("Authorization", "Bearer " + conf["anon_key"])
     req.add_header("Content-Type", "application/json"); req.add_header("Prefer", "return=minimal")
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -175,7 +182,7 @@ def log(conf, msg):
 
 def canary_request(conf, nonce):
     try:
-        urllib.request.urlopen(conf["canary_url"] + ("&" if "?" in conf["canary_url"] else "?") + "eg_canary=" + nonce, timeout=10).read(1)
+        urllib.request.urlopen(_https(conf["canary_url"] + ("&" if "?" in conf["canary_url"] else "?") + "eg_canary=" + nonce), timeout=10).read(1)
     except Exception:
         pass       # a failing canary shows up as canary_ok=false; nginx or Yattee being down is exactly what it detects
 

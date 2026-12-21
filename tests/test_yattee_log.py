@@ -140,6 +140,11 @@ try: yl.main(cp, crash, dead_canary)
 except KeyboardInterrupt: pass
 check("a crash while sending keeps the flags on disk", len(json.load(open(os.path.join(conf["state_dir"], "pending.json")))) >= 1)
 
+try:
+    yl._https("file:///etc/passwd"); ok = False
+except ValueError: ok = True
+check("only https URLs are opened (no file:// from a bad config)", ok and yl._https("https://a.example/x"))
+
 print()
 if fails: print(f"FAILED {len(fails)}: " + "; ".join(fails)); sys.exit(1)
 print("all yattee log tests passed")
