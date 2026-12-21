@@ -233,10 +233,15 @@ def webfilter_profile(urls):
     return plistlib.dumps(outer)
 
 
-def apply_webfilter(udid, key, d):
+def apply_webfilter(udid, key, d, devices=None):
     """Push the Safari deny list to the SUPERVISED phone when it changed (or every BLOCK_REFRESH).
     Adds a restriction only; never touches monitoring. Never raises into the caller."""
     try:
+        # The deny list is for Jonah's phone ONLY (Jada is monitored, not restricted). The poller manages "the" enrolled
+        # phone, so with more than one enrolled device it cannot know which is Jonah's: refuse rather than guess.
+        if devices is not None and sum(1 for x in devices.values() if x.get("enrolled")) != 1:
+            log("Safari deny list NOT applied: more than one enrolled device, cannot tell which is Jonah's")
+            return
         urls = read_denylist()
         if not urls:
             return
@@ -364,7 +369,7 @@ def approvals(devices, key):
         except Exception as e:
             log(f"DeviceInformation FAILED {e}")
     report_results()
-    apply_webfilter(udid, key, d)
+    apply_webfilter(udid, key, d, devices)
     rc, out, err = sender("--sync")
     if rc != 0:
         log(f"sync FAILED rc={rc} {err[:160]}")
