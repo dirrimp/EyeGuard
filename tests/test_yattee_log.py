@@ -140,6 +140,32 @@ try: yl.main(cp, crash, dead_canary)
 except KeyboardInterrupt: pass
 check("a crash while sending keeps the flags on disk", len(json.load(open(os.path.join(conf["state_dir"], "pending.json")))) >= 1)
 
+# one download that spans several runs is counted ONCE per person per day
+open(logp, "a").write(L(p="/proxy/fast/longvideo001")); posts.clear(); yl.main(cp, post, dead_canary)
+first = [b for p, b in posts if p.endswith("/flags") and "download" in b["reason"]]
+open(logp, "a").write(L(p="/proxy/fast/longvideo001") + L(p="/proxy/fast/longvideo001")); posts.clear(); yl.main(cp, post, dead_canary)
+again = [b for p, b in posts if p.endswith("/flags") and "download" in b["reason"]]
+hb = [b for p, b in posts if "heartbeat" in p][0]
+check("a download that continues in later runs is not counted or shown again", len(first) == 1 and not again and hb["p_info"]["downloads"] == 0, f"{first} {again} {hb}")
+open(logp, "a").write(L(p="/proxy/fast/anotherone02")); posts.clear(); yl.main(cp, post, dead_canary)
+check("a different video still counts", len([b for p, b in posts if p.endswith("/flags") and "download" in b["reason"]]) == 1)
+# corrupt state file: last good copy is used, no re-flood of the whole log
+sf = os.path.join(conf["state_dir"], "state.json")
+open(logp, "a").write(L(q="porn", ip=JADA)); yl.main(cp, post, dead_canary)      # leaves a .bak of the previous good state
+open(sf, "w").write("{{{ broken"); posts.clear()
+rec = yl.load_json(sf, {})
+check("corrupt state: the last good copy is used (offset not reset to 0)", rec.get("offset", 0) > 0, str(rec))
+yl.main(cp, post, dead_canary)
+check("...so at most the last run's lines are seen again, never the whole log", len([b for p, b in posts if p.endswith("/flags") and "explicit" in b["reason"]]) <= 1, str(posts))
+# two copies at once
+import fcntl
+held = open(os.path.join(conf["state_dir"], "run.lock"), "w"); fcntl.flock(held, fcntl.LOCK_EX)
+open(logp, "a").write(L(q="porn", ip=JONAH)); posts.clear()
+rc = yl.main(cp, post, dead_canary)
+check("a second copy that finds the first still running does nothing", rc == 0 and not posts and "still going" in open(conf["own_log"]).read())
+fcntl.flock(held, fcntl.LOCK_UN); held.close(); posts.clear(); yl.main(cp, post, dead_canary)
+check("...and the lines it skipped are read by the next run", any("Jonah" in b.get("reason", "") for p, b in posts if p.endswith("/flags")))
+
 try:
     yl._https("file:///etc/passwd"); ok = False
 except ValueError: ok = True

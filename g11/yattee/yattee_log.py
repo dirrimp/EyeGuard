@@ -12,7 +12,7 @@ Why a canary: a log that silently stops being written looks exactly like "nobody
 sends one request through nginx carrying a random nonce and checks that the nonce shows up in the log on the next
 run. The heartbeat says whether that worked; the server alerts when it stays false or the heartbeat stops.
 """
-import json, os, re, secrets, sys, time, urllib.error, urllib.parse, urllib.request
+import fcntl, json, os, re, secrets, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 CONF_PATH = os.environ.get("YATTEE_LOG_CONF", "/opt/kev/yattee/yattee-log.json")
@@ -53,11 +53,11 @@ def download_id(rec):
     return m.group(1) if m else None
 
 
-def analyze(lines, conf, canary=None):
+def analyze(lines, conf, canary=None, already=None):
     """Pure. -> dict(rows=[flag rows], requests=int, downloads={label: n}, canary_seen=bool, unlisted=set(ips))."""
     clients, terms = conf.get("clients", {}), [t.lower() for t in conf.get("explicit_terms", [])]
-    out = {"rows": [], "requests": 0, "downloads": {}, "canary_seen": False, "unlisted": set()}
-    seen_dl, seen_hit = set(), set()
+    out = {"rows": [], "requests": 0, "downloads": {}, "canary_seen": False, "unlisted": set(), "dl_keys": []}
+    seen_dl, seen_hit = set(already or ()), set()
     for line in lines:
         rec = parse_line(line)
         if not rec:
@@ -77,6 +77,7 @@ def analyze(lines, conf, canary=None):
             key = (label, vid or rec["path"])
             if key not in seen_dl:
                 seen_dl.add(key)
+                out["dl_keys"].append(list(key))
                 out["downloads"][label] = out["downloads"].get(label, 0) + 1
         for field in ("q", "x"):
             hits = term_hits(rec.get(field, ""), terms)
@@ -99,6 +100,11 @@ def rows_for_downloads(downloads):
 # ---- state, transport ---------------------------------------------------------
 
 def _atomic(path, text):
+    try:                                   # keep the last good copy (load_json falls back to it)
+        if os.path.getsize(path) > 0:
+            import shutil; shutil.copyfile(path, path + ".bak")
+    except OSError:
+        pass
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         f.write(text); f.flush(); os.fsync(f.fileno())
@@ -106,12 +112,16 @@ def _atomic(path, text):
 
 
 def load_json(path, default):
-    try:
-        return json.load(open(path))
-    except FileNotFoundError:
-        return default
-    except Exception:
-        return default
+    """Missing file = first run (default). An unreadable file falls back to the last good copy (.bak)."""
+    for cand in (path, path + ".bak"):
+        try:
+            return json.load(open(cand))
+        except FileNotFoundError:
+            if cand == path:
+                return default
+        except Exception:
+            continue
+    return default
 
 
 def read_new(log_path, state):
@@ -191,6 +201,12 @@ def main(conf_path=CONF_PATH, post=_post, canary_fn=canary_request):
     conf = json.load(open(conf_path))
     sdir = conf.get("state_dir", "/opt/kev/yattee/state")
     os.makedirs(sdir, exist_ok=True)
+    lock = open(os.path.join(sdir, "run.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log(conf, "previous run still going; skipping this minute")     # two copies would read the same lines twice
+        return 0
     sp = os.path.join(sdir, "state.json")
     state = load_json(sp, {})
     try:
@@ -198,7 +214,11 @@ def main(conf_path=CONF_PATH, post=_post, canary_fn=canary_request):
         log_age = int(time.time() - st.st_mtime)
     except OSError as e:
         log(conf, f"log unreadable {e!r}"); lines, log_age = [], -1
-    res = analyze(lines, conf, state.get("canary"))
+    day = datetime.now().strftime("%Y-%m-%d")
+    if state.get("dl_day") != day:
+        state["dl_day"], state["dl_seen"] = day, []        # a download is counted once per person per video per day,
+    res = analyze(lines, conf, state.get("canary"), [tuple(k) for k in state["dl_seen"]])   # however many runs its Range requests span
+    state["dl_seen"] = (state["dl_seen"] + res["dl_keys"])[-5000:]
     canary_ok = res["canary_seen"] if state.get("canary") else state.get("canary_ok", True)
     rows = load_json(os.path.join(sdir, "pending.json"), []) + res["rows"] + rows_for_downloads(res["downloads"])
     for ip in sorted(res["unlisted"]):
