@@ -30,9 +30,12 @@ POLLER_DOWN_AFTER = timedelta(minutes=12)   # no poller run for this long = the 
 RUNMARK = "poller-run.json"    # don't stack commands for a phone that has not answered
 CMDS = "pending-cmds.json"          # commands this poller sent; hook records their outcome
 RESULTS = os.path.join(STATE, "results")
+DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 CMD_STALE = timedelta(minutes=20)    # an unanswered command is re-sent after this
 BLOCK_REFRESH = timedelta(hours=6)
+WEBFILTER_STATE = "webfilter-state.json"   # poller-owned: hash + time of the Safari deny list the phone last accepted
+DENYLIST = os.environ.get("MDM_DENYLIST", "/opt/kev/mdm/safari_denylist.json")   # reviewed list in the repo, installed by deploy/g11_install.sh
 REMOVE_STATE = "remove-state.json"   # poller-owned: per denied app, how removal has gone so far
 STORE_IDS = "store-ids.json"         # bundle id -> App Store id (public data, looked up once)
 PLAIN_WINDOW = timedelta(hours=36)   # a plain removal already tried within this long -> take management first
@@ -189,6 +192,76 @@ def block_profile(ids):
     return plistlib.dumps(outer)
 
 
+def read_denylist(path=None):
+    """Safari deny list from the reviewed repo file. Returns a sorted list of http(s) URL prefixes.
+    Groups listed under "staged" are INCLUDED only when their name is in "enabled" (the enable flag is a
+    reviewed change of its own: Dad merges it). A missing, unreadable or malformed file means NO list, so a bad
+    file can never push junk to the phone. Never raises."""
+    try:
+        data = json.load(open(path or DENYLIST))
+        enabled = set(data.get("enabled", []))
+        urls = []
+        for name, group in data.get("groups", {}).items():
+            if group.get("staged") and name not in enabled:
+                continue
+            for dom in group.get("domains", []):
+                if not isinstance(dom, str) or not DOMAIN_RE.match(dom):
+                    raise ValueError(f"bad domain {dom!r}")
+                for host in (dom,) if dom.startswith(("m.", "www.")) else (dom, "www." + dom, "m." + dom):
+                    urls += ["https://" + host, "http://" + host]
+        return sorted(set(urls))
+    except Exception as e:
+        log(f"deny list unreadable, not applied: {e!r}")
+        return None
+
+
+def webfilter_profile(urls):
+    """Built-in web content filter that DENIES the listed URLs and leaves everything else alone
+    (AutoFilterEnabled false, no PermittedURLs). Supervised phones only. Covers Safari and WebKit views, not
+    other apps' own networking: apps go through the app block list. Whether Apple matches subdomains or
+    only the literal prefix is unverified: the list names www./m. variants and the phone test decides."""
+    inner = {"PayloadType": "com.apple.webcontent-filter", "PayloadVersion": 1,
+             "PayloadIdentifier": "me.orthanc.eyeguard.webfilter.filter",
+             "PayloadUUID": str(uuid.uuid5(uuid.NAMESPACE_DNS, "eyeguard-webfilter-filter")),
+             "PayloadDisplayName": "EyeGuard Safari deny list",
+             "FilterType": "BuiltIn", "AutoFilterEnabled": False, "DenyListURLs": sorted(set(urls))}
+    outer = {"PayloadType": "Configuration", "PayloadVersion": 1,
+             "PayloadIdentifier": "me.orthanc.eyeguard.webfilter",
+             "PayloadUUID": str(uuid.uuid5(uuid.NAMESPACE_DNS, "eyeguard-webfilter")),
+             "PayloadDisplayName": "EyeGuard Safari deny list", "PayloadOrganization": "EyeGuard",
+             "PayloadContent": [inner]}
+    return plistlib.dumps(outer)
+
+
+def apply_webfilter(udid, key, d, devices=None):
+    """Push the Safari deny list to the SUPERVISED phone when it changed (or every BLOCK_REFRESH).
+    Adds a restriction only; never touches monitoring. Never raises into the caller."""
+    try:
+        # The deny list is for Jonah's phone ONLY (Jada is monitored, not restricted). The poller manages "the" enrolled
+        # phone, so with more than one enrolled device it cannot know which is Jonah's: refuse rather than guess.
+        if devices is not None and sum(1 for x in devices.values() if x.get("enrolled")) != 1:
+            log("Safari deny list NOT applied: more than one enrolled device, cannot tell which is Jonah's")
+            return
+        urls = read_denylist()
+        if not urls:
+            return
+        h = hashlib.sha256("\n".join(urls).encode()).hexdigest()
+        ws = load(WEBFILTER_STATE, {})
+        fresh = ws.get("applied_at") and datetime.now(timezone.utc) - datetime.fromisoformat(ws["applied_at"]) < BLOCK_REFRESH
+        if ws.get("hash") == h and fresh:
+            return
+        if d.get("supervised") is not True:
+            log("Safari deny list not applied: phone not known to be supervised")
+            return
+        if pending("webfilter"):
+            return
+        cid = enqueue_command(udid, key, {"RequestType": "InstallProfile", "Payload": webfilter_profile(urls)})
+        track(cid, {"kind": "webfilter", "count": len(urls), "hash": h})
+        log(f"Safari deny list queued ({len(urls)} urls)")
+    except Exception as e:
+        log(f"Safari deny list FAILED {e!r}")
+
+
 def store_id(bundle_id):
     """App Store id for a bundle id (public iTunes lookup; only the bundle id leaves the G11). None if
     the app is not on the store or the lookup fails. Successful lookups are cached."""
@@ -256,6 +329,12 @@ def report_results():
                 rc, err = 0, ""
             else:
                 rc, _, err = sender("--action-result", str(info["id"]), "fail", "take-management: " + detail)
+        elif info["kind"] == "webfilter":
+            if ok:
+                save(WEBFILTER_STATE, {"hash": info["hash"], "applied_at": datetime.now(timezone.utc).isoformat()})
+            rc = 0
+            err = ""
+            log(f"Safari deny list result ok={ok} {detail[:120]}")
         elif info["kind"] == "remove":
             if not info.get("after_take"):
                 _rstate(info["bundle"], plain_at=datetime.now(timezone.utc).isoformat()) if info.get("bundle") else None
@@ -290,6 +369,7 @@ def approvals(devices, key):
         except Exception as e:
             log(f"DeviceInformation FAILED {e}")
     report_results()
+    apply_webfilter(udid, key, d, devices)
     rc, out, err = sender("--sync")
     if rc != 0:
         log(f"sync FAILED rc={rc} {err[:160]}")

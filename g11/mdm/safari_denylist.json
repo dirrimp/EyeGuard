@@ -1,0 +1,19 @@
+{
+  "_about": "Safari/WebKit deny list for JONAH'S supervised iPhone only (not Jada, not the Mac). Reviewed in the repo; Dad merges changes. Social-media sites are live. The youtube group is STAGED: it stays OFF until its name is added to enabled in a separate PR, which Jonah asked for only after Yattee and its request log are proven and his phone is on Yattee. Apps are not covered here (app deny flow).",
+  "enabled": [],
+  "groups": {
+    "social": {
+      "domains": [
+        "facebook.com", "fb.com", "messenger.com", "instagram.com", "threads.net", "threads.com",
+        "tiktok.com", "x.com", "twitter.com", "snapchat.com", "reddit.com", "redd.it",
+        "pinterest.com", "tumblr.com", "bsky.app", "linkedin.com",
+        "discord.com", "discord.gg", "discordapp.com",
+        "mastodon.social", "mastodon.online", "mstdn.social", "fosstodon.org", "hachyderm.io", "infosec.exchange"
+      ]
+    },
+    "youtube": {
+      "staged": true,
+      "domains": ["youtube.com", "youtu.be", "youtube-nocookie.com"]
+    }
+  }
+}
