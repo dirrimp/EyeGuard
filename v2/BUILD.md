@@ -10,8 +10,10 @@ No PR for this branch until then.
 | Router watcher | done, 560 -> 370 lines | v1 tests + tests/test_parity_router_watcher.py |
 | Router network monitor | compacted (duplicate loops removed) | v1 tests + tests/test_parity_router_dnsnet.py |
 | Database: state alerts | engine + 19 alerts, shadow only (draft PR #254) | v2/tests/test_engine.py (28/28, run by IT) |
-| Database: event alerts, ingestion, digests, TV | not started | reconcile with v2/db/live_dump.sql (Dad) |
-| G11 hook, poke listener, reporter | not started | |
+| Database: event alerts (red flags, app events, boot) | written, shadow only, SQL tests NOT run yet | v2/tests/test_events.py (needs docker) |
+| Database: ingestion, digests, app reminders, TV, G11 integrity | not started | reconcile with v2/db/live_dump.sql (Dad) |
+| G11 reporter | done (three HTTP calls -> one) | v1 tests + tests/test_parity_g11_report.py |
+| G11 hook, poke listener | reviewed, kept unchanged | no duplication worth removing |
 | G11 poller (poll.py) | not started | PRs #252/#253 touch it: merge or rebase them first |
 | Mac agent and watchers | not started | needs a Mac to test (ask IT) |
 | Onn Android apps | not started | APK build and signing are not possible here |
