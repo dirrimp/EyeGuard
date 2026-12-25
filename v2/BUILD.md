@@ -15,7 +15,8 @@ No PR for this branch until then.
 | G11 reporter | done (three HTTP calls -> one) | v1 tests + tests/test_parity_g11_report.py |
 | G11 hook, poke listener | reviewed, kept unchanged | no duplication worth removing |
 | G11 poller (poll.py) | not started | PRs #252/#253 touch it: merge or rebase them first |
-| Mac agent and watchers | not started | needs a Mac to test (ask IT) |
+| Mac uploader | done, 828 -> 500 lines; Mac tests sent to IT (b7c7d44) | tests/test_parity_uploader.py |
+| Mac menubar, session watcher, Find My watcher, others | not started | |
 | Onn Android apps | not started | APK build and signing are not possible here |
 | Dashboard | not started | |
 
