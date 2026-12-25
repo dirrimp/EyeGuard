@@ -1,0 +1,24 @@
+# v2 build ledger (branch sauron/v2, sandbox: nothing deploys until Dad merges)
+
+Method: rewrite each file in place; v1's tests and a v1-vs-v2 parity test must pass.
+Order (Jonah, 2026-12-25): build the whole thing, then tests and reviews, then push one major update.
+No PR for this branch until then.
+
+| Part | State | Proof |
+|---|---|---|
+| Router phone monitor | done, 2009 -> 1200 lines | v1 tests + tests/test_parity_router_phone.py |
+| Router watcher | done, 560 -> 370 lines | v1 tests + tests/test_parity_router_watcher.py |
+| Router network monitor | compacted (duplicate loops removed) | v1 tests + tests/test_parity_router_dnsnet.py |
+| Database: state alerts | engine + 19 alerts, shadow only (draft PR #254) | v2/tests/test_engine.py (28/28, run by IT) |
+| Database: event alerts, ingestion, digests, TV | not started | reconcile with v2/db/live_dump.sql (Dad) |
+| G11 hook, poke listener, reporter | not started | |
+| G11 poller (poll.py) | not started | PRs #252/#253 touch it: merge or rebase them first |
+| Mac agent and watchers | not started | needs a Mac to test (ask IT) |
+| Onn Android apps | not started | APK build and signing are not possible here |
+| Dashboard | not started | |
+
+Two assertions that searched for the old source layout were rewritten (test_phone_dark_transition, test_phone_reap).
+The parity tests compare against origin/main: they are for this migration and become trivial after merge.
+
+Deploy note: the router scripts change hash. Dad must publish a router manifest for the new version
+(deploy/RELEASE_CHECKLIST.md) together with the install, or the watcher reports a mismatch.
