@@ -110,7 +110,7 @@ begin
         det, coalesce(eg2.et(NEW.window_start), '(unknown: first check)'), det));
   elsif NEW.event_type = 'device_unreachable' then
     -- once per outage: the open incident is the memory
-    insert into eg2.incident (rule, detail) values ('mdm.unreachable', dev) on conflict (rule) where closed_at is null do nothing;
+    insert into eg2.incident (rule, detail, opened_at) values ('mdm.unreachable', dev, NEW.detected_at) on conflict (rule) where closed_at is null do nothing;
     if found then
       perform eg2.event('mdm.unreachable', '📵 EyeGuard — ' || dev || ' app monitoring cannot reach the phone',
         format('<p><b>App-install monitoring cannot reach %s.</b></p><p>Detected: %s. Until it is reachable again, '
@@ -118,7 +118,7 @@ begin
             || 'been removed.</p>', eg2.esc(dev), det));
     end if;
   elsif NEW.event_type = 'device_reachable_again' then
-    update eg2.incident set closed_at = now() where rule = 'mdm.unreachable' and closed_at is null;
+    update eg2.incident set closed_at = NEW.detected_at where rule = 'mdm.unreachable' and closed_at is null;
     if found then
       perform eg2.event('mdm.unreachable', '✅ EyeGuard — iPhone is reachable again',
         '<p><b>The iPhone is answering MDM again.</b> This clears the earlier &ldquo;cannot reach the phone&rdquo; alert.</p>');
@@ -147,9 +147,7 @@ declare k text := case NEW.rule when 'mdm.silent' then 'monitor_silent' when 'md
 begin
   if k is null or not exists (select 1 from eg2.rule where id = NEW.rule and live) then return NEW; end if;
   if NEW.closed_at is not null then
-    update public.mdm_incidents set ended_at = coalesce(case when k = 'phone_unreachable' then
-             (select max(detected_at) from public.mdm_events where event_type = 'device_reachable_again') end, now())
-     where kind = k and ended_at is null;
+    update public.mdm_incidents set ended_at = NEW.closed_at where kind = k and ended_at is null;
   elsif not exists (select 1 from public.mdm_incidents where kind = k and ended_at is null) then
     insert into public.mdm_incidents (kind, started_at, detail)
     values (k, coalesce(case k
@@ -157,7 +155,7 @@ begin
               when 'no_phone_watched' then (select blind_since from public.mdm_status where id = 1)
               when 'app_list_stale'   then (select now() - make_interval(secs => stalest_apps_age_s)
                                               from public.mdm_status where id = 1)
-              else (select max(detected_at) from public.mdm_events where event_type = 'device_unreachable') end, now()),
+              end, NEW.opened_at),
             left(NEW.detail, 200));
   end if;
   return NEW;
