@@ -1,47 +1,12 @@
 #!/usr/bin/env python3
-"""Router integrity/liveness watcher -- a SEPARATE process from
-eyeguard-phone.py, admin-trust pivot (2026-08-24).
-
-Why this can't just be another check inside eyeguard-phone.py: a check
-running INSIDE the process being checked can be disabled by the exact same
-edit that disables everything else it's supposed to catch. Jonah getting
-root SSH means he can edit eyeguard-phone.py directly -- comment out
-_router_tamper_flag's call, or the whole check thread, and the script would
-keep running, keep heartbeating, and nothing would ever know. This is the
-same reasoning that made the Mac's session_watcher a separate LaunchDaemon
-rather than a thread inside the main app.
-
-Two independent checks, every `check_seconds`:
-  1. Does /usr/bin/eyeguard-phone.py's on-disk hash match the published,
-     known-good manifest (public.router_manifests, anon SELECT-only --
-     populated only by deploy/publish_router_manifest.sh using the
-     maintainer's own service_role key, from a machine that is never the
-     router itself)? A mismatch means the script was edited after deploy.
-  2. Is the eyeguard-phone.py PROCESS actually running right now, checked
-     via `ps` -- independent of whether IT thinks it's still heartbeating.
-     procd's `respawn` should keep it alive on a crash, but this catches
-     the case where it's been stopped/disabled at the init-script level
-     too (`/etc/init.d/eyeguard-phone stop`), which respawn doesn't cover.
-
-Reports both via eg_router_watcher_heartbeat() (supabase/
-router_admin_trust.sql), server-stamped -- no timestamp this script could
-forge. Disabling THIS watcher is just as visible as disabling the phone
-monitor: eg_check_phone() alerts independently on watcher_last_heartbeat
-staleness.
-
-Tamper-EVIDENT, not tamper-proof, same standing philosophy as the rest of
-this project: OpenWrt has no code-signing/hardened-runtime equivalent to
-what protects the Mac's own interpreter binary, so this watcher's own code
-is exactly as editable as eyeguard-phone.py's was -- it just makes that
-one additional edit necessary, and a compromise of BOTH scripts together
-is a materially bigger, noisier action than editing one file.
-
-Uses curl for HTTPS, same as eyeguard-phone.py and for the same reason:
-this router's python3-light build has no _ssl module at all, so urllib
-can't make an HTTPS request here -- confirmed live (`python3 -c 'import
-ssl'` fails with ModuleNotFoundError) after an initial version of this
-script tried urllib.request directly and every heartbeat failed with
-"unknown url type: https".
+"""Router watcher: a SEPARATE process from eyeguard-phone.py, because a check inside the watched program can be
+removed by the same edit that disables it. Every check_seconds it asks:
+  - does the installed phone monitor match the published release, and is it running?
+  - for each optional component the published manifest lists: right files, running, enabled at boot?
+  - who can log in to this router (fingerprints only; the server compares them with the approved list)
+and reports through eg_router_watcher_heartbeat (server-stamped). If this stops, the server notices the silence.
+The manifest lives on the server and only the partner publishes it, so editing a local file drops no requirement.
+HTTPS goes through curl: the router's python3-light has no ssl module.
 """
 from __future__ import annotations
 
@@ -55,38 +20,39 @@ import re
 import subprocess
 import time
 import urllib.parse
+from datetime import datetime, timezone
 
 CONF_PATH = os.environ.get("EG_PHONE_CONF", "/etc/eyeguard/phone.json")
 CONF = json.load(open(CONF_PATH))
 API_KEY = CONF["api_key"]
 SB = CONF["supabase_url"].rstrip("/")
+VERSION = CONF.get("router_script_version", "unknown")
+CHECK_SECONDS = int(CONF.get("router_watcher_check_seconds", 300))
 
 WATCHED_SCRIPT = "/usr/bin/eyeguard-phone.py"
-# Router connection log (2026-10-01). Required ONLY if the published manifest
-# lists "connlog.sh" -- the requirement lives server-side (Dad's manifest), so
-# it can't be switched off by editing a local config file. This watcher reads
-# only file mtimes + `ps` for it, never log lines (Jada's phone traffic is in
-# that file and must never be read).
-CONNLOG_FILES = {"connlog.sh": "/usr/bin/connlog.sh",
-                 "connlog.init": "/etc/init.d/connlog"}
-# Second phone instance (2026-10-01, Jada's phone) -- see phone_instances().
+# Connection logger. Only file mtimes and `ps` are read, never its lines (they include Jada's phone).
+CONNLOG_FILES = {"connlog.sh": "/usr/bin/connlog.sh", "connlog.init": "/etc/init.d/connlog"}
+CONNLOG_DIR = CONF.get("connlog_dir", "/tmp/connlog")
+CONNLOG_STALE_SECONDS = int(CONF.get("connlog_stale_seconds", 300))
 JADA_CONF = "/etc/eyeguard/phone-jada.json"
 JADA_INIT_NAME = "eyeguard-phone-jada.init"
 JADA_INIT_PATH = "/etc/init.d/eyeguard-phone-jada"
-# Network DNS + bypass monitor (2026-10-20, router/eyeguard-dnsnet.py). Required
-# ONLY if the published manifest lists its init script -- the requirement lives in
-# Dad's manifest, so editing a local file can't switch it off.
 DNSNET_FILES = {"eyeguard-dnsnet.py": "/usr/bin/eyeguard-dnsnet.py",
                 "eyeguard-dnsnet.init": "/etc/init.d/eyeguard-dnsnet"}
 DNSNET_INIT_NAME = "eyeguard-dnsnet.init"
 DNSNET_STATS = CONF.get("dnsnet_stats_file", "/tmp/dnsnet-stats.json")
 DNSNET_STALE_SECONDS = 300
-CONNLOG_DIR = CONF.get("connlog_dir", "/tmp/connlog")
-CONNLOG_STALE_SECONDS = int(CONF.get("connlog_stale_seconds", 300))
-CONNLOG_CONSECUTIVE = 2          # checks in a row before alerting (~10 min)
+CONNLOG_CONSECUTIVE = 2          # bad checks in a row before flagging (~10 min)
 BOOT_GRACE_SECONDS = 600
-VERSION = CONF.get("router_script_version", "unknown")
-CHECK_SECONDS = int(CONF.get("router_watcher_check_seconds", 300))
+
+
+def log(msg):
+    print(f"[router-watcher] {msg}", flush=True)
+
+
+# ---- server ------------------------------------------------------------------
+_SB_RETRY_BACKOFF = (3, 9, 20)
+_SB_FAILING = [False]
 
 
 def _curl(args, timeout=15):
@@ -97,108 +63,114 @@ def _curl(args, timeout=15):
         return ""
 
 
+def _curl_code(args, timeout=15):
+    """-> (body, http status). Status 0 = no response, None = curl could not run."""
+    try:
+        p = subprocess.run(["curl", "-s", "--max-time", str(timeout), "-w", "\n%{http_code}"] + args,
+                           capture_output=True, text=True)
+    except Exception:
+        return "", None
+    body, _, code = p.stdout.rpartition("\n")
+    return body, (int(code) if code.strip().isdigit() else None)
+
+
 def _sb_headers():
     return ["-H", f"apikey: {API_KEY}", "-H", f"Authorization: Bearer {API_KEY}",
             "-H", "Content-Type: application/json"]
 
 
-# Matches eyeguard-phone.py's _SB_RETRY_BACKOFF and the Mac's
-# uploader._FAST_RETRY_BACKOFF -- ~32s across 4 attempts.
-_SB_RETRY_BACKOFF = (3, 9, 20)
-_SB_FAILING = [False]
-
-
-def _curl_code(args, timeout=15):
-    """Like _curl(), but also returns the HTTP status. -> (body, code|None).
-    code is None if curl couldn't run, 0 if it got no response at all."""
-    try:
-        p = subprocess.run(["curl", "-s", "--max-time", str(timeout),
-                            "-w", "\n%{http_code}"] + args,
-                           capture_output=True, text=True)
-    except Exception:
-        return "", None
-    body, _, code = p.stdout.rpartition("\n")
-    code = code.strip()
-    return body, (int(code) if code.isdigit() else None)
-
-
 def _rpc(name: str, params: dict):
-    """Report to Supabase, retrying transient failures. -> bool sent.
-
-    Added 2026-09-14. This watcher checks in every 300s against
-    eg_check_phone()'s 10-minute threshold, so it tolerates ONE missed
-    check-in and alerts on the second. With no retry and no status check at
-    all -- _curl()'s output was discarded -- two unlucky writes during the
-    Supabase degradation of 2026-09-10..14 emailed "router integrity watcher
-    stopped reporting" while this process was running normally.
-
-    4xx is never retried: that's a permanent fault (missing RPC signature,
-    bad key) that must stay visible rather than be buried under retries.
-    """
+    """-> sent? Retries transient failures; two lost check-ins would raise a false "watcher stopped" email."""
     code = None
     for delay in (0,) + _SB_RETRY_BACKOFF:
         if delay:
             time.sleep(delay)
-        _, code = _curl_code([f"{SB}/rest/v1/rpc/{name}"] + _sb_headers()
-                             + ["-X", "POST", "-d", json.dumps(params)])
+        _, code = _curl_code([f"{SB}/rest/v1/rpc/{name}"] + _sb_headers() + ["-X", "POST", "-d", json.dumps(params)])
         if code is not None and 200 <= code < 300:
             if _SB_FAILING[0]:
-                print("[router-watcher] supabase writes recovered", flush=True)
+                log("supabase writes recovered")
                 _SB_FAILING[0] = False
             return True
         if code is not None and 400 <= code < 500:
             break
     if not _SB_FAILING[0]:
-        print(f"[router-watcher] supabase write FAILING ({name}, last "
-              f"http={code}) -- next line is on recovery", flush=True)
+        log(f"supabase write FAILING ({name}, last http={code}) -- next line is on recovery")
         _SB_FAILING[0] = True
     return False
 
 
+def _post_flag(detail: str, what: str = "router connection log", title: str = "Router connection log"):
+    body = {"flagged_at": datetime.now(timezone.utc).isoformat(), "verdict": "flagged",
+            "reason": f"tamper: {what} -- {detail}", "app": "Router", "url": None, "window_title": title,
+            "grade": "Likely", "risk": "high", "is_nudity": False}
+    _, code = _curl_code([f"{SB}/rest/v1/flags"] + _sb_headers() + ["-X", "POST", "-d", json.dumps(body)])
+    return code is not None and 200 <= code < 300
+
+
 def _fetch_manifest() -> dict | None:
-    """{"eyeguard-phone.py": "sha256:..."} for VERSION, or None if the
-    server has confirmed no manifest is published, or on any network
-    failure. Never raises -- a network hiccup should skip this cycle, not
-    be treated as tamper."""
-    url = (f"{SB}/rest/v1/router_manifests"
-           f"?version=eq.{urllib.parse.quote(VERSION, safe='')}"
-           f"&select=manifest")
-    out = _curl([url] + _sb_headers())
+    """Published hashes for this release, or None (unpublished or unreachable is not tampering)."""
+    out = _curl([f"{SB}/rest/v1/router_manifests?version=eq.{urllib.parse.quote(VERSION, safe='')}&select=manifest"]
+                + _sb_headers())
     try:
         rows = json.loads(out)
     except Exception:
         return None
-    if not rows:
+    return (rows[0].get("manifest") or {}).get("files") if rows else None
+
+
+# ---- local facts ---------------------------------------------------------------
+def _file_hash(path: str) -> str | None:
+    try:
+        with open(path, "rb") as f:
+            return "sha256:" + hashlib.sha256(f.read()).hexdigest()
+    except OSError:
         return None
-    return (rows[0].get("manifest") or {}).get("files")
 
 
 def _script_hash() -> str | None:
+    return _file_hash(WATCHED_SCRIPT)
+
+
+def _ps() -> str | None:
     try:
-        return "sha256:" + hashlib.sha256(
-            open(WATCHED_SCRIPT, "rb").read()).hexdigest()
-    except OSError:
+        return subprocess.run(["ps", "w"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return None                 # a failed lookup is never read as "not running"
+
+
+def _uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except Exception:
         return None
 
 
-def _file_hash(path: str) -> str | None:
-    try:
-        return "sha256:" + hashlib.sha256(open(path, "rb").read()).hexdigest()
-    except OSError:
-        return None
+def _enabled_at_boot(service):
+    return bool(glob.glob(f"/etc/rc.d/S*{service}"))
+
+
+def phone_instances(ps_out: str) -> tuple[bool, bool]:
+    """-> (primary running, Jada's running). The primary has no --conf, so neither can mask the other."""
+    lines = [line for line in ps_out.splitlines() if "eyeguard-phone.py" in line]
+    return (any(JADA_CONF not in line and "--conf" not in line for line in lines),
+            any(JADA_CONF in line for line in lines))
+
+
+def _phone_process_running() -> bool | None:
+    out = _ps()
+    return None if out is None else phone_instances(out)[0]
+
+
+# ---- health rules (pure: return problem strings; skipped just after a reboot) --
+def _booting(uptime):
+    return uptime is not None and uptime < BOOT_GRACE_SECONDS
 
 
 def evaluate_connlog(running, newest_age, init_enabled, uptime):
-    """Pure. -> list of problem strings (empty = healthy). Inputs: running
-    (bool|None), newest_age = seconds since the newest log file was written
-    (None = no files), init_enabled (bool), uptime seconds (None unknown).
-    None for `running` = lookup failure, never a signal. Skips entirely right
-    after a (weekly) reboot while the log is still spinning up."""
-    if uptime is not None and uptime < BOOT_GRACE_SECONDS:
+    if _booting(uptime):
         return []
-    problems = []
-    if running is False:
-        problems.append("the connection logger is not running")
+    problems = [] if running is not False else ["the connection logger is not running"]
     if newest_age is None:
         problems.append("the connection log has no files")
     elif newest_age > CONNLOG_STALE_SECONDS:
@@ -208,184 +180,20 @@ def evaluate_connlog(running, newest_age, init_enabled, uptime):
     return problems
 
 
-def _connlog_inputs():
-    running = None
-    try:
-        out = subprocess.run(["ps", "w"], capture_output=True, text=True,
-                             timeout=10).stdout
-        running = "conntrack -E" in out and "connlog.sh" in out
-    except Exception:
-        pass
-    mt = []
-    for f in glob.glob(os.path.join(CONNLOG_DIR, "log.*")):
-        try:
-            mt.append(os.stat(f).st_mtime)
-        except OSError:
-            pass
-    newest_age = (time.time() - max(mt)) if mt else None
-    init_enabled = bool(glob.glob("/etc/rc.d/S*connlog"))
-    try:
-        uptime = float(open("/proc/uptime").read().split()[0])
-    except Exception:
-        uptime = None
-    return running, newest_age, init_enabled, uptime
-
-
-_CONNLOG_BAD = [0]
-_CONNLOG_ALERTED = [False]
-
-
-def _post_flag(detail: str, what: str = "router connection log",
-               title: str = "Router connection log"):
-    """Red tamper flag through the existing anon insert-only flags path (same
-    shape as eyeguard-phone.py's _router_tamper_flag). No SQL needed."""
-    from datetime import datetime, timezone
-    body = {"flagged_at": datetime.now(timezone.utc).isoformat(),
-            "verdict": "flagged", "reason": f"tamper: {what} -- {detail}",
-            "app": "Router", "url": None, "window_title": title,
-            "grade": "Likely", "risk": "high", "is_nudity": False}
-    _, code = _curl_code([f"{SB}/rest/v1/flags"] + _sb_headers()
-                         + ["-X", "POST", "-d", json.dumps(body)])
-    return code is not None and 200 <= code < 300
-
-
-def _check_connlog(manifest) -> bool:
-    """-> True if a connlog file hash mismatched the manifest (reported through
-    the existing script_tampered boolean). Also raises the no-SQL flag for
-    not-running / stale / not-enabled, debounced and once per outage."""
-    if not manifest or "connlog.sh" not in manifest:
-        return False          # not (yet) required by the published manifest
-    tampered = False
-    problems = []
-    for name, path in CONNLOG_FILES.items():
-        expected = manifest.get(name)
-        if expected is None:
-            continue
-        live = _file_hash(path)
-        if live is None:
-            problems.append(f"{path} is missing")
-        elif live != expected:
-            tampered = True
-            print(f"[router-watcher] {name} hash mismatch: expected {expected}, "
-                  f"got {live}", flush=True)
-    problems += evaluate_connlog(*_connlog_inputs())
-    if problems:
-        _CONNLOG_BAD[0] += 1
-        print(f"[router-watcher] connlog problems ({_CONNLOG_BAD[0]}): {problems}",
-              flush=True)
-        if _CONNLOG_BAD[0] >= CONNLOG_CONSECUTIVE and not _CONNLOG_ALERTED[0]:
-            if _post_flag("; ".join(problems)):
-                _CONNLOG_ALERTED[0] = True
-    else:
-        _CONNLOG_BAD[0] = 0
-        _CONNLOG_ALERTED[0] = False
-    return tampered
-
-
-def phone_instances(ps_out: str) -> tuple[bool, bool]:
-    """Pure. -> (primary_running, jada_running) from `ps w` output.
-
-    Since 2026-10-01 eyeguard-phone.py can run twice: the primary (Jonah's
-    phone, no arguments) and a secondary for Jada's phone, started with
-    `--conf /etc/eyeguard/phone-jada.json`. The old check ("is the script name
-    anywhere in ps") would have let a live secondary hide a dead primary, so
-    the two are matched separately: primary = a line with the script and NO
-    --conf; secondary = a line with the script and its own config path."""
-    primary = jada = False
-    for line in ps_out.splitlines():
-        if "eyeguard-phone.py" not in line:
-            continue
-        if JADA_CONF in line:
-            jada = True
-        elif "--conf" not in line:
-            primary = True
-    return primary, jada
-
-
-def _ps() -> str | None:
-    try:
-        return subprocess.run(["ps", "w"], capture_output=True, text=True,
-                              timeout=10).stdout
-    except Exception:
-        return None
-
-
-def _phone_process_running() -> bool | None:
-    """The PRIMARY instance. None on a lookup failure (never treated as a
-    signal -- a transient ps hiccup shouldn't read as the process being down)."""
-    out = _ps()
-    if out is None:
-        return None
-    return phone_instances(out)[0]
-
-
 def evaluate_jada(running, init_enabled, uptime):
-    """Pure. -> list of problem strings for the second instance (empty =
-    healthy). running None = lookup failure, never a signal."""
-    if uptime is not None and uptime < BOOT_GRACE_SECONDS:
+    if _booting(uptime):
         return []
-    problems = []
-    if running is False:
-        problems.append("the monitor for Jada's phone is not running")
+    problems = [] if running is not False else ["the monitor for Jada's phone is not running"]
     if not init_enabled:
         problems.append("the monitor for Jada's phone is not enabled at boot")
     return problems
 
 
-_JADA_BAD = [0]
-_JADA_ALERTED = [False]
-
-
-def _check_jada(manifest) -> bool:
-    """Second instance (Jada's phone). Required ONLY if the published manifest
-    lists its init script -- same server-side rule as connlog, so the
-    requirement can't be dropped by editing a local file. -> True if the init
-    script's hash mismatches the manifest (reported through script_tampered).
-    Not-running / not-enabled raise the no-SQL tamper flag, debounced (2 checks
-    in a row) and once per outage."""
-    if not manifest or JADA_INIT_NAME not in manifest:
-        return False
-    tampered = False
-    problems = []
-    live = _file_hash(JADA_INIT_PATH)
-    if live is None:
-        problems.append(f"{JADA_INIT_PATH} is missing")
-    elif live != manifest[JADA_INIT_NAME]:
-        tampered = True
-        print(f"[router-watcher] {JADA_INIT_NAME} hash mismatch: expected "
-              f"{manifest[JADA_INIT_NAME]}, got {live}", flush=True)
-    out = _ps()
-    running = None if out is None else phone_instances(out)[1]
-    try:
-        uptime = float(open("/proc/uptime").read().split()[0])
-    except Exception:
-        uptime = None
-    problems += evaluate_jada(running, bool(glob.glob("/etc/rc.d/S*eyeguard-phone-jada")),
-                              uptime)
-    if problems:
-        _JADA_BAD[0] += 1
-        print(f"[router-watcher] jada-phone problems ({_JADA_BAD[0]}): {problems}",
-              flush=True)
-        if _JADA_BAD[0] >= CONNLOG_CONSECUTIVE and not _JADA_ALERTED[0]:
-            if _post_flag("; ".join(problems), what="Jada's phone monitor",
-                          title="Jada's phone monitor"):
-                _JADA_ALERTED[0] = True
-    else:
-        _JADA_BAD[0] = 0
-        _JADA_ALERTED[0] = False
-    return tampered
-
-
 def evaluate_dnsnet(running, init_enabled, stats_age, captures, expected, uptime):
-    """Pure. -> list of problem strings (empty = healthy) for the network monitor.
-    running None = lookup failure, never a signal. stats_age None = no stats file.
-    captures/expected come from the daemon's own counters (numbers only; this
-    watcher never reads what the monitor observed)."""
-    if uptime is not None and uptime < BOOT_GRACE_SECONDS:
+    """stats_age/captures/expected are the daemon's own counters; what it observed is never read."""
+    if _booting(uptime):
         return []
-    problems = []
-    if running is False:
-        problems.append("the network monitor is not running")
+    problems = [] if running is not False else ["the network monitor is not running"]
     if not init_enabled:
         problems.append("the network monitor is not enabled at boot")
     if running is not False:
@@ -398,37 +206,54 @@ def evaluate_dnsnet(running, init_enabled, stats_age, captures, expected, uptime
     return problems
 
 
+def _connlog_inputs():
+    out = _ps()
+    running = None if out is None else "conntrack -E" in out and "connlog.sh" in out
+    mtimes = []
+    for f in glob.glob(os.path.join(CONNLOG_DIR, "log.*")):
+        try:
+            mtimes.append(os.stat(f).st_mtime)
+        except OSError:
+            pass
+    return running, (time.time() - max(mtimes)) if mtimes else None, _enabled_at_boot("connlog"), _uptime()
+
+
 def _dnsnet_inputs():
     out = _ps()
-    running = None if out is None else ("eyeguard-dnsnet.py" in out)
+    running = None if out is None else "eyeguard-dnsnet.py" in out
     stats_age = captures = expected = None
     try:
         stats_age = time.time() - os.stat(DNSNET_STATS).st_mtime
-        d = json.load(open(DNSNET_STATS))
+        with open(DNSNET_STATS) as f:
+            d = json.load(f)
         captures, expected = int(d.get("captures")), int(d.get("expected_captures"))
     except Exception:
         pass
-    try:
-        uptime = float(open("/proc/uptime").read().split()[0])
-    except Exception:
-        uptime = None
-    return running, bool(glob.glob("/etc/rc.d/S*eyeguard-dnsnet")), stats_age, captures, expected, uptime
+    return running, _enabled_at_boot("eyeguard-dnsnet"), stats_age, captures, expected, _uptime()
 
 
+def _jada_inputs():
+    out = _ps()
+    return None if out is None else phone_instances(out)[1], _enabled_at_boot("eyeguard-phone-jada"), _uptime()
+
+
+# ---- optional components -------------------------------------------------------
+# per component: bad checks in a row, and whether this outage has been flagged
+_CONNLOG_BAD = [0]
+_CONNLOG_ALERTED = [False]
+_JADA_BAD = [0]
+_JADA_ALERTED = [False]
 _DNSNET_BAD = [0]
 _DNSNET_ALERTED = [False]
 
 
-def _check_dnsnet(manifest) -> bool:
-    """Network monitor. Required ONLY if the published manifest lists its init
-    script. -> True if either file's hash mismatches the manifest (reported via
-    script_tampered). Not-running / silent / partial / not-enabled raise the
-    no-SQL tamper flag, debounced (2 checks) and once per outage."""
-    if not manifest or DNSNET_INIT_NAME not in manifest:
+def _check_component(manifest, required_key, label, files, problems_now, bad, alerted, **flag_names) -> bool:
+    """Required only if the published manifest lists `required_key`. -> True if a file differs from the release
+    (reported as script_tampered). Missing/not running/not enabled flags once per outage after two checks."""
+    if not manifest or required_key not in manifest:
         return False
-    tampered = False
-    problems = []
-    for name, path in DNSNET_FILES.items():
+    tampered, problems = False, []
+    for name, path in files.items():
         expected = manifest.get(name)
         if expected is None:
             continue
@@ -437,55 +262,49 @@ def _check_dnsnet(manifest) -> bool:
             problems.append(f"{path} is missing")
         elif live != expected:
             tampered = True
-            print(f"[router-watcher] {name} hash mismatch: expected {expected}, "
-                  f"got {live}", flush=True)
-    problems += evaluate_dnsnet(*_dnsnet_inputs())
-    if problems:
-        _DNSNET_BAD[0] += 1
-        print(f"[router-watcher] network-monitor problems ({_DNSNET_BAD[0]}): {problems}",
-              flush=True)
-        if _DNSNET_BAD[0] >= CONNLOG_CONSECUTIVE and not _DNSNET_ALERTED[0]:
-            if _post_flag("; ".join(problems), what="network DNS/bypass monitor",
-                          title="Network monitor"):
-                _DNSNET_ALERTED[0] = True
-    else:
-        _DNSNET_BAD[0] = 0
-        _DNSNET_ALERTED[0] = False
+            log(f"{name} hash mismatch: expected {expected}, got {live}")
+    problems += problems_now()
+    if not problems:
+        bad[0], alerted[0] = 0, False
+        return tampered
+    bad[0] += 1
+    log(f"{label} problems ({bad[0]}): {problems}")
+    if bad[0] >= CONNLOG_CONSECUTIVE and not alerted[0]:
+        alerted[0] = bool(_post_flag("; ".join(problems), **flag_names))
     return tampered
 
 
+def _check_connlog(manifest) -> bool:
+    return _check_component(manifest, "connlog.sh", "connlog", CONNLOG_FILES,
+                            lambda: evaluate_connlog(*_connlog_inputs()),
+                            _CONNLOG_BAD, _CONNLOG_ALERTED)
+
+
+def _check_jada(manifest) -> bool:
+    return _check_component(manifest, JADA_INIT_NAME, "jada-phone", {JADA_INIT_NAME: JADA_INIT_PATH},
+                            lambda: evaluate_jada(*_jada_inputs()),
+                            _JADA_BAD, _JADA_ALERTED, what="Jada's phone monitor", title="Jada's phone monitor")
+
+
+def _check_dnsnet(manifest) -> bool:
+    return _check_component(manifest, DNSNET_INIT_NAME, "network-monitor", DNSNET_FILES,
+                            lambda: evaluate_dnsnet(*_dnsnet_inputs()),
+                            _DNSNET_BAD, _DNSNET_ALERTED, what="network DNS/bypass monitor", title="Network monitor")
+
+
 def _check_once() -> tuple[bool, bool]:
-    """Returns (script_tampered, process_down)."""
-    manifest = _fetch_manifest()
-    live_hash = _script_hash()
-    script_tampered = False
-    if manifest is not None and live_hash is not None:
-        expected = manifest.get("eyeguard-phone.py")
-        if expected is not None and expected != live_hash:
-            script_tampered = True
-            print(f"[router-watcher] script hash mismatch: expected "
-                  f"{expected}, got {live_hash}", flush=True)
-    # manifest is None (unpublished/unreachable) or live_hash is None
-    # (unreadable) -- neither is itself treated as tamper, matching the
-    # Mac integrity.py's "unknown/unreachable is not the same as tampered"
-    # reasoning, EXCEPT unlike the Mac, an unpublished version here is not
-    # separately escalated -- the router's release process is manual
-    # (scp), not auto-deployed, so "no manifest yet" is an expected state
-    # right after a fresh install, not a signal worth a false alarm over.
-
-    if _check_connlog(manifest):
-        script_tampered = True
-    if _check_jada(manifest):
-        script_tampered = True
-    if _check_dnsnet(manifest):
-        script_tampered = True
-
-    running = _phone_process_running()
-    process_down = running is False
+    """-> (script_tampered, process_down)."""
+    manifest, live = _fetch_manifest(), _script_hash()
+    expected = (manifest or {}).get("eyeguard-phone.py")
+    tampered = bool(expected and live and expected != live)
+    if tampered:
+        log(f"script hash mismatch: expected {expected}, got {live}")
+    # every component is checked every time (no short-circuit): each keeps its own count
+    results = [check(manifest) for check in (_check_connlog, _check_jada, _check_dnsnet)]
+    process_down = _phone_process_running() is False
     if process_down:
-        print("[router-watcher] eyeguard-phone.py is not running", flush=True)
-
-    return script_tampered, process_down
+        log("eyeguard-phone.py is not running")
+    return tampered or any(results), process_down
 
 
 # ---- who can log in to this router (2026-12-10) -----------------------------
@@ -534,23 +353,17 @@ def _report_ssh():
     try:
         _rpc("eg_ssh_report", {"p_source": "router", "p_info": ssh_facts()})
     except Exception as e:
-        print(f"[router-watcher] ssh report failed: {type(e).__name__}", flush=True)
+        log(f"ssh report failed: {type(e).__name__}")
 
 
 def run():
-    print(f"[router-watcher] active, checking every {CHECK_SECONDS}s "
-          f"(watched script version: {VERSION})", flush=True)
+    log(f"active, checking every {CHECK_SECONDS}s (watched script version: {VERSION})")
     while True:
         try:
             script_tampered, process_down = _check_once()
-            _rpc("eg_router_watcher_heartbeat",
-                 {"p_script_tampered": script_tampered,
-                  "p_process_down": process_down})
+            _rpc("eg_router_watcher_heartbeat", {"p_script_tampered": script_tampered, "p_process_down": process_down})
         except Exception as e:
-            # A bad check must never kill this daemon -- same rule as
-            # every other background watcher in this project.
-            print(f"[router-watcher] check raised {e!r} -- continuing",
-                  flush=True)
+            log(f"check raised {e!r} -- continuing")          # a bad check must never kill this daemon
         _report_ssh()
         time.sleep(CHECK_SECONDS)
 
