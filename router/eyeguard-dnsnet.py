@@ -590,6 +590,13 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _prune(d, limit, max_age, now, stamp=lambda v: v):
+    """Keep a bounded map bounded: past `limit` entries, drop those older than `max_age`."""
+    if len(d) > limit:
+        for k in [k for k, v in d.items() if now - stamp(v) > max_age]:
+            del d[k]
+
+
 def _curl(args, timeout=15):
     try:
         p = subprocess.run(["curl", "-s", "--max-time", str(timeout),
@@ -910,9 +917,7 @@ def raise_event(client: str, cls: str, target: str, now: float | None = None) ->
         level = 0 if level < 0 else level
         repeat = level if cls not in FLAT_THROTTLE_CLASSES else 0
         _SEEN[key] = (now, level)
-        if len(_SEEN) > 5000:
-            for k in [k for k, v in _SEEN.items() if now - v[0] > 2 * THROTTLE_MAX]:
-                del _SEEN[k]
+        _prune(_SEEN, 5000, 2 * THROTTLE_MAX, now, stamp=lambda v: v[0])
         _STATS["alerts"][cls] = _STATS["alerts"].get(cls, 0) + 1
         grouped = False
         if GROUP_SECONDS > 0 and cls in GROUP_CLASSES:
@@ -922,9 +927,7 @@ def raise_event(client: str, cls: str, target: str, now: float | None = None) ->
                 _STATS["alerts_grouped"] = _STATS.get("alerts_grouped", 0) + 1
             else:
                 _GROUP[(client, cls)] = now
-            if len(_GROUP) > 2000:
-                for k in [k for k, t in _GROUP.items() if now - t > 2 * GROUP_SECONDS]:
-                    del _GROUP[k]
+            _prune(_GROUP, 2000, 2 * GROUP_SECONDS, now)
     explicit = cls in ("explicit-dns", "explicit-sni")
     who = device_label(client)
     prefix = "net-signal" if explicit else "net-bypass"
@@ -948,9 +951,7 @@ def on_dns(client: str, resolver: str, qname: str, local_ips: set,
     with _LOCK:
         _STATS["dns_queries"] += 1
         _RECENT_DNS[(client, base_domain(qname))] = t_now
-        if len(_RECENT_DNS) > 20000:
-            for k in [k for k, t in _RECENT_DNS.items() if t_now - t > _RECENT_TTL]:
-                del _RECENT_DNS[k]
+        _prune(_RECENT_DNS, 20000, _RECENT_TTL, t_now)
     tunnel = TUNNELS.observe(client, qname, qtype, t_now)
     if tunnel and not is_noise(tunnel):
         out.append(raise_event(client, "dns-tunnel", tunnel, now))
@@ -962,14 +963,11 @@ def on_dns(client: str, resolver: str, qname: str, local_ips: set,
             _STATS["dns_classified"] += 1
         if c[0] == "flagged":
             out.append(raise_event(client, "explicit-dns", base_domain(qname), now))
-    if host_matches(qname, VPN_DOMAINS):
-        out.append(raise_event(client, "vpn-domain", host_matches(qname, VPN_DOMAINS), now))
-    if host_matches(qname, TOR_DOMAINS):
-        out.append(raise_event(client, "tor-domain", host_matches(qname, TOR_DOMAINS), now))
-    if host_matches(qname, PRIVATE_RELAY + PRIVATE_RELAY_API):
-        out.append(raise_event(client, "private-relay-lookup", host_matches(qname, PRIVATE_RELAY + PRIVATE_RELAY_API), now))
-    if host_matches(qname, DOH_HOSTS):
-        out.append(raise_event(client, "doh-host", host_matches(qname, DOH_HOSTS), now))
+    for suffixes, cls in ((VPN_DOMAINS, "vpn-domain"), (TOR_DOMAINS, "tor-domain"),
+                          (PRIVATE_RELAY + PRIVATE_RELAY_API, "private-relay-lookup"), (DOH_HOSTS, "doh-host")):
+        hit = host_matches(qname, suffixes)
+        if hit:
+            out.append(raise_event(client, cls, hit, now))
     return out
 
 
@@ -1258,37 +1256,67 @@ SYN_FILTER = "tcp and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn"
 CAPTURES_PER_IFACE = 5          # dns, new-connection, wireguard, vpn/doq ports, tls hello
 
 
-def dns_loop(iface: str):
-    filt = DNS_FILTER
+def _from_device(ip):
+    """-> the router's addresses when `ip` is a household device (not the router, not the internet), else None."""
+    local = local_ips()
+    return local if ip not in local and is_household_ip(ip) else None
+
+
+def _capture(what, iface, filt, on_line_factory, **spawn):
+    """One capture, restarted forever if it exits. The factory gives each restart fresh parser state."""
     while True:
         try:
-            proc = _spawn(iface, filt)
+            proc = _spawn(iface, filt, **spawn)
+            on_line = on_line_factory()
             for line in proc.stdout:
-                local = local_ips()
-                p = parse_dns_query(line)
-                if p and p[0] not in local and is_household_ip(p[0]):
-                    on_dns(p[0], p[1], p[2], local, qtype=p[3])
+                on_line(line)
             proc.wait()
         except Exception as ex:
-            print(f"[eyeguard-dnsnet] dns({iface}) {type(ex).__name__}: {ex}", flush=True)
+            print(f"[eyeguard-dnsnet] {what}({iface}) {type(ex).__name__}: {ex}", flush=True)
         time.sleep(5)
+
+
+def _on_dns_line(line):
+    p = parse_dns_query(line)
+    local = p and _from_device(p[0])
+    if local:
+        on_dns(p[0], p[1], p[2], local, qtype=p[3])
+
+
+def _on_flow_line(proto):
+    def on_line(line):
+        f = parse_flow_line(line)
+        local = f and _from_device(f[0])
+        if local:
+            on_flow(f[0], f[2], f[3], proto, local, tor_all())
+    return on_line
+
+
+def _on_wg_line(line):
+    f = parse_flow_line(line)
+    local = f and _from_device(f[0])
+    if local:
+        on_wg_handshake(f[0], f[2], f[3], local)
+
+
+def _sni_lines():
+    asm = HexAssembler()
+
+    def on_line(line):
+        pkt = asm.feed(line)
+        h = parse_client_hello(pkt) if pkt is not None else None
+        local = h and _from_device(h["src"])
+        if local:
+            on_sni(h["src"], h["dst"], h["sni"], h["ech"], h["cut"], local)
+    return on_line
+
+
+def dns_loop(iface: str):
+    _capture("dns", iface, DNS_FILTER, lambda: _on_dns_line)
 
 
 def flow_loop(iface: str):
-    filt = SYN_FILTER
-    while True:
-        try:
-            proc = _spawn(iface, filt)
-            for line in proc.stdout:
-                local = local_ips()
-                f = parse_flow_line(line)
-                if f and f[0] not in local and is_household_ip(f[0]):
-                    tor = tor_all()
-                    on_flow(f[0], f[2], f[3], "tcp", local, tor)
-            proc.wait()
-        except Exception as ex:
-            print(f"[eyeguard-dnsnet] flow({iface}) {type(ex).__name__}: {ex}", flush=True)
-        time.sleep(5)
+    _capture("flow", iface, SYN_FILTER, lambda: _on_flow_line("tcp"))
 
 
 # WireGuard initiation: UDP payload 148 bytes (IP total 176), type byte 1 then
@@ -1300,35 +1328,12 @@ UDP_FILTER = ("udp and (dst port 853 or dst port 500 or dst port 4500 "
 
 
 def wg_loop(iface: str):
-    while True:
-        try:
-            proc = _spawn(iface, WG_FILTER)
-            for line in proc.stdout:
-                local = local_ips()
-                f = parse_flow_line(line)
-                if f and f[0] not in local and is_household_ip(f[0]):
-                    on_wg_handshake(f[0], f[2], f[3], local)
-            proc.wait()
-        except Exception as ex:
-            print(f"[eyeguard-dnsnet] wg({iface}) {type(ex).__name__}: {ex}", flush=True)
-        time.sleep(5)
+    _capture("wg", iface, WG_FILTER, lambda: _on_wg_line)
 
 
 def udp_loop(iface: str):
     """Well-known VPN / DNS-over-QUIC UDP ports."""
-    while True:
-        try:
-            proc = _spawn(iface, UDP_FILTER)
-            for line in proc.stdout:
-                local = local_ips()
-                f = parse_flow_line(line)
-                if f and f[0] not in local and is_household_ip(f[0]):
-                    tor = tor_all()
-                    on_flow(f[0], f[2], f[3], "udp", local, tor)
-            proc.wait()
-        except Exception as ex:
-            print(f"[eyeguard-dnsnet] udp({iface}) {type(ex).__name__}: {ex}", flush=True)
-        time.sleep(5)
+    _capture("udp", iface, UDP_FILTER, lambda: _on_flow_line("udp"))
 
 
 # TLS ClientHello: a TCP segment to :443 whose payload starts 0x16 (handshake), with
@@ -1340,21 +1345,7 @@ SNI_FILTER = ("tcp dst port 443 and tcp[((tcp[12] & 0xf0) >> 2)] = 0x16 "
 
 
 def sni_loop(iface: str):
-    while True:
-        try:
-            proc = _spawn(iface, SNI_FILTER, snaplen=SNI_SNAPLEN, hexdump=True)
-            asm = HexAssembler()
-            for line in proc.stdout:
-                pkt = asm.feed(line)
-                if pkt is None:
-                    continue
-                h = parse_client_hello(pkt)
-                if h and h["src"] not in local_ips() and is_household_ip(h["src"]):
-                    on_sni(h["src"], h["dst"], h["sni"], h["ech"], h["cut"], local_ips())
-            proc.wait()
-        except Exception as ex:
-            print(f"[eyeguard-dnsnet] sni({iface}) {type(ex).__name__}: {ex}", flush=True)
-        time.sleep(5)
+    _capture("sni", iface, SNI_FILTER, _sni_lines, snaplen=SNI_SNAPLEN, hexdump=True)
 
 
 def invariants_loop():
