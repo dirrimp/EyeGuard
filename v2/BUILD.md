@@ -26,5 +26,5 @@ Deploy note: the router scripts change hash. Dad must publish a router manifest 
 (deploy/RELEASE_CHECKLIST.md) together with the install, or the watcher reports a mismatch.
 
 ## Open before cutover (event alerts)
-- mdm_incidents rows: ported (written only by live rules); new tests not yet run.
+- mdm_incidents rows: ported (written only by live rules); tests passed on 5c28ab5 (25/25).
 - Email wording is shortened in places (e.g. the "reachable again" email). Compare each with the live functions.
