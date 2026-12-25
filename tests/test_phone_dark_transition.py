@@ -152,9 +152,9 @@ check("a failing probe returns text and never raises (so the flag is still sent)
       isinstance(probe, str) and "neigh=" in probe and "handshake_age=" in probe, probe)
 src = (ROOT / "router" / "eyeguard-phone.py").read_text()
 i = src.index("if fire_dark:\n            try:")
-j = src.index("sb_post(\"/rest/v1/flags\"", i)
-check("the context code sits inside try/except BEFORE the flag post, and the flag payload keeps its reason and verdict",
-      "except Exception" in src[i:j] and "DARK_VERDICT" in src[j:j + 400] and "phone-dark: silent for" in src[j:j + 700])
+j = src.index("flag(REASON_PREFIX + f\"phone-dark: silent for", i)
+check("the context code sits inside try/except BEFORE the flag post, and the flag keeps its verdict",
+      "except Exception" in src[i:j] and "DARK_VERDICT" in src[j:j + 400])
 check("no secret is logged: the context line carries no key, token or address",
       not any(w in src[src.index("def _dark_context"):src.index("def heartbeat_loop")] for w in ("API_KEY", "TOKEN", "WG_PEER}", "endpoint")))
 

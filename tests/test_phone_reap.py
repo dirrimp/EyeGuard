@@ -98,7 +98,8 @@ subprocess.run(["pkill", "-f", str(fk)]); time.sleep(0.5)
 
 print("-- wiring --")
 src = (ROOT / "router" / "eyeguard-phone.py").read_text()
-check("every capture goes through _spawn_tcpdump (no raw Popen left)", src.count("subprocess.Popen") == 1 and src.count("_spawn_tcpdump(") >= 5)
+check("every capture goes through _spawn_tcpdump (no raw Popen left): one Popen, one restart loop, four users of it",
+      src.count("subprocess.Popen") == 1 and src.count("_spawn_tcpdump(") == 2 and src.count("_stream(") == 5)
 check("main() installs the SIGTERM handler and sweeps first",
       "signal.signal(signal.SIGTERM, _terminate_children)" in src and "reap_orphan_captures()" in src)
 
