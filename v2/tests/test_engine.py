@@ -87,8 +87,8 @@ select expect('still blind after 3 hours: repeated', 'mac.blind', 'mac.blind');
 
 select healthy(); update phone_status set watcher_last_heartbeat = now() - interval '11 minutes';
 select expect('router watcher offline', 'phone.watcher_offline');
-select expect('v1 flap: second tick', 'phone.watcher_offline');
-select expect('v1 flap: third tick still one email', 'phone.watcher_offline');
+select expect('watcher still offline: second tick', 'phone.watcher_offline');
+select expect('watcher still offline: third tick, one email', 'phone.watcher_offline');
 
 select healthy(); update phone_status set watcher_script_tampered = true;
 select expect('router tamper', 'phone.tamper');
