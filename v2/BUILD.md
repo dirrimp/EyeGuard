@@ -24,3 +24,7 @@ The parity tests compare against origin/main: they are for this migration and be
 
 Deploy note: the router scripts change hash. Dad must publish a router manifest for the new version
 (deploy/RELEASE_CHECKLIST.md) together with the install, or the watcher reports a mismatch.
+
+## Open before cutover (event alerts)
+- v2/db/events.sql does not write mdm_incidents rows; v1's triggers still do. Port before v1's triggers are dropped.
+- Email wording is shortened in places (e.g. the "reachable again" email). Compare each with the live functions.
