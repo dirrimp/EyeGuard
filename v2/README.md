@@ -15,7 +15,7 @@ is deployed by the Mac, router or G11 installers.
 | Mac dark / blind / detector broken / watcher dark / anomaly / fake sleep | ported (`db/alerts.sql`) |
 | SSH and agent-build report silence | ported |
 | Router monitor offline / watcher offline / tamper / Find My silent / phone dark (both phones) | ported |
-| MDM monitor silent / no phone watched / stale app list, with all-clears | ported; all-clear text is shorter, incident log rows not yet |
+| MDM monitor silent / no phone watched / stale app list, with all-clears | ported; all-clear text is shorter |
 | Red/explicit emails (Mac, both phones, network), app-install and unreachable events | written (`db/events.sql`), not yet tested |
 | Boot/restart explanation | written, not yet tested |
 | Onn TV checks, G11 integrity, network-gap context | not ported |

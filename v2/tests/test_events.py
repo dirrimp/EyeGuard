@@ -12,6 +12,7 @@ create table public.flags (flagged_at timestamptz default now(), verdict text, r
   window_title text, is_nudity boolean default false);
 create table public.mdm_events (event_type text, detected_at timestamptz default now(), window_start timestamptz,
   device text, app_name text, bundle_id text, app_version text);
+create table public.mdm_incidents (kind text, started_at timestamptz default now(), ended_at timestamptz, detail text);
 create table public.mac_boots (boot_at timestamptz default now(), prev_shutdown_clean boolean, verdict text);
 """
 
@@ -65,6 +66,31 @@ insert into mdm_events (event_type) values ('device_reenrolled'); select expect(
 insert into mac_boots (verdict) values ('rebooted'); select expect('boot with no dark alert is quiet', null, null);
 insert into eg2.incident (rule) values ('mac.dark');
 insert into mac_boots (verdict) values ('rebooted'); select expect('boot explains a dark alert', 'mac.restarted', '%restarted%');
+
+do $$ begin
+  if exists (select 1 from mdm_incidents) then raise exception 'FAIL shadow rules wrote the incident log'; end if;
+  raise notice 'ok   shadow rules leave the incident log to v1';
+end $$;
+select eg2.go_live('mdm.unreachable'), eg2.go_live('mdm.reenrolled');
+insert into mdm_events (event_type, detected_at) values ('device_unreachable', '2026-01-01 10:00+00');
+insert into mdm_events (event_type, detected_at) values ('device_reachable_again', '2026-01-01 11:00+00');
+insert into mdm_events (event_type) values ('device_reenrolled');
+do $$ begin
+  if not exists (select 1 from mdm_incidents where kind = 'phone_unreachable' and started_at = '2026-01-01 10:00+00'
+                 and ended_at = '2026-01-01 11:00+00') then raise exception 'FAIL unreachable incident record'; end if;
+  if not exists (select 1 from mdm_incidents where kind = 'mdm_reenrolled') then raise exception 'FAIL reenrol record'; end if;
+  raise notice 'ok   live rules write the incident log with event times';
+end $$;
+insert into mdm_incidents (kind) values ('monitor_silent');   -- opened by v1 before the cutover
+insert into eg2.incident (rule) values ('mdm.silent');        -- the same outage, seen in shadow
+select eg2.go_live('mdm.silent');
+insert into eg2.incident (rule) values ('mdm.silent');
+do $$ begin
+  if (select count(*) from mdm_incidents where kind = 'monitor_silent' and ended_at is null) <> 1
+     then raise exception 'FAIL cutover split or closed the open record'; end if;
+  raise notice 'ok   cutover keeps the open record, no duplicate';
+end $$;
+truncate eg2.outbox;
 
 -- a broken mailer path must never lose the flag row
 alter table eg2.outbox rename to outbox_gone;

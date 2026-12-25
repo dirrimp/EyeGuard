@@ -124,6 +124,10 @@ begin
         '<p><b>The iPhone is answering MDM again.</b> This clears the earlier &ldquo;cannot reach the phone&rdquo; alert.</p>');
     end if;
   elsif NEW.event_type = 'device_reenrolled' then
+    if exists (select 1 from eg2.rule where id = 'mdm.reenrolled' and live) then
+      insert into public.mdm_incidents (kind, started_at, ended_at, detail)
+      values ('mdm_reenrolled', NEW.detected_at, NEW.detected_at, left(dev, 100));
+    end if;
     perform eg2.event('mdm.reenrolled', '🚨 EyeGuard — MDM was removed and installed again on ' || dev,
       format('<p><b>The MDM profile was installed again on %s at %s.</b></p><p>This server already knew this phone, so the '
           || 'profile was removed (or the phone erased) and enrolled again. Apps could have been installed or removed '
@@ -134,6 +138,36 @@ exception when others then
   raise warning 'eg2.on_mdm: % (event row kept)', sqlerrm;
   return NEW;
 end $$;
+
+-- The dashboard's MDM incident log. Written only for LIVE rules: while shadow, v1 still writes it.
+create or replace function eg2.log_mdm_incident() returns trigger
+language plpgsql security definer set search_path = eg2, public as $$
+declare k text := case NEW.rule when 'mdm.silent' then 'monitor_silent' when 'mdm.no_phone' then 'no_phone_watched'
+                     when 'mdm.stale' then 'app_list_stale' when 'mdm.unreachable' then 'phone_unreachable' end;
+begin
+  if k is null or not exists (select 1 from eg2.rule where id = NEW.rule and live) then return NEW; end if;
+  if NEW.closed_at is not null then
+    update public.mdm_incidents set ended_at = coalesce(case when k = 'phone_unreachable' then
+             (select max(detected_at) from public.mdm_events where event_type = 'device_reachable_again') end, now())
+     where kind = k and ended_at is null;
+  elsif not exists (select 1 from public.mdm_incidents where kind = k and ended_at is null) then
+    insert into public.mdm_incidents (kind, started_at, detail)
+    values (k, coalesce(case k
+              when 'monitor_silent'   then (select last_heartbeat_at from public.mdm_status where id = 1)
+              when 'no_phone_watched' then (select blind_since from public.mdm_status where id = 1)
+              when 'app_list_stale'   then (select now() - make_interval(secs => stalest_apps_age_s)
+                                              from public.mdm_status where id = 1)
+              else (select max(detected_at) from public.mdm_events where event_type = 'device_unreachable') end, now()),
+            left(NEW.detail, 200));
+  end if;
+  return NEW;
+exception when others then
+  raise warning 'eg2.log_mdm_incident: %', sqlerrm;
+  return NEW;
+end $$;
+drop trigger if exists eg2_mdm_log on eg2.incident;
+create trigger eg2_mdm_log after insert or update of closed_at on eg2.incident
+  for each row execute function eg2.log_mdm_incident();
 
 -- A boot report explains an earlier dark alert.
 create or replace function eg2.on_boot() returns trigger

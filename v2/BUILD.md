@@ -10,7 +10,7 @@ No PR for this branch until then.
 | Router watcher | done, 560 -> 370 lines | v1 tests + tests/test_parity_router_watcher.py |
 | Router network monitor | compacted (duplicate loops removed) | v1 tests + tests/test_parity_router_dnsnet.py |
 | Database: state alerts | engine + 19 alerts, shadow only (draft PR #254) | v2/tests/test_engine.py (28/28, run by IT) |
-| Database: event alerts (red flags, app events, boot) | written, shadow only, SQL tests NOT run yet | v2/tests/test_events.py (needs docker) |
+| Database: event alerts (red flags, app events, boot) | written, shadow only, passed on 7be4f89 (22/22) | v2/tests/test_events.py (needs docker) |
 | Database: ingestion, digests, app reminders, TV, G11 integrity | not started | reconcile with v2/db/live_dump.sql (Dad) |
 | G11 reporter | done (three HTTP calls -> one) | v1 tests + tests/test_parity_g11_report.py |
 | G11 hook, poke listener | reviewed, kept unchanged | no duplication worth removing |
@@ -26,5 +26,5 @@ Deploy note: the router scripts change hash. Dad must publish a router manifest 
 (deploy/RELEASE_CHECKLIST.md) together with the install, or the watcher reports a mismatch.
 
 ## Open before cutover (event alerts)
-- v2/db/events.sql does not write mdm_incidents rows; v1's triggers still do. Port before v1's triggers are dropped.
+- mdm_incidents rows: ported (written only by live rules); new tests not yet run.
 - Email wording is shortened in places (e.g. the "reachable again" email). Compare each with the live functions.

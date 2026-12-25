@@ -109,9 +109,11 @@ end $$;
 create or replace function eg2.go_live(p_rule text) returns void
 language plpgsql security definer set search_path = eg2, public as $$
 begin
-  update eg2.rule set live = true where id = p_rule;
+  perform 1 from eg2.rule where id = p_rule;
   if not found then raise exception 'no such rule: %', p_rule; end if;
+  -- close while still shadow, so this bookkeeping close never touches the dashboard's incident log
   update eg2.incident set closed_at = now() where rule = p_rule and closed_at is null;
+  update eg2.rule set live = true where id = p_rule;
 end $$;
 
 revoke all on all tables in schema eg2 from public, anon, authenticated, service_role;
