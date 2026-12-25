@@ -35,6 +35,9 @@ is deployed by the Mac, router or G11 installers.
 1. **This change:** engine + state alerts, shadow only.
 2. **Live baseline:** Dad runs `db/live_dump.sql`; the masked function source is committed and v2 is reconciled with it.
 3. Event and remaining alerts; then run shadow for a week and compare with the emails actually received.
+   **Before any rule goes live:** one view and one cron job carry every alert, so one SQL error would silence all
+   of them (v1's separate jobs do not share that fate). v2 needs a watchdog on `eg2.tick` outside `eg2`, and a
+   failing rule must not stop the others.
 4. Cut over one rule group at a time (Dad): `select eg2.go_live(rule)`, unschedule the matching v1 job. Rollback: reschedule the v1 job.
 5. One authenticated heartbeat call per device (per-device token), replacing the anon heartbeat functions.
 6. Devices: one shared reporter library (queue, retry, state files) used by Mac, router and G11, then rewrite each
