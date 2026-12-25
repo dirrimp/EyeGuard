@@ -115,50 +115,9 @@ def queued():
     return sorted(f for f in os.listdir(QDIR) if f.endswith(".json") and not f.startswith("."))
 
 
-def post(conf, ev):
-    """Returns ('ok'|'retry'|'auth'|'dead', detail). Never raises on network errors."""
-    if ev.get("type") == "app_snapshot":      # the server diffs it against the official list
-        rpc, payload = "eg_mdm_snapshot", {"p_token": conf["device_token"], "p_snapshot": ev}
-    else:
-        rpc, payload = "eg_report_mdm_event", {"p_token": conf["device_token"], "p_event": ev}
-    req = urllib.request.Request(
-        conf["supabase_url"] + "/rest/v1/rpc/" + rpc,
-        data=json.dumps(payload).encode(),
-        method="POST",
-        headers={"apikey": conf["anon_key"], "Authorization": "Bearer " + conf["anon_key"],
-                 "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return ("ok", str(r.status))
-    except urllib.error.HTTPError as e:
-        if e.code == 401:
-            return ("auth", "401")
-        if e.code in (400, 422):
-            return ("dead", str(e.code))
-        return ("retry", f"http {e.code}")          # 403/404/429/5xx: server-side issue, keep
-    except Exception as e:                          # DNS, timeout, TLS, reset
-        return ("retry", type(e).__name__)
-
-
-def heartbeat(conf, info):
-    """One attempt, no queue. Returns 'ok' | 'auth' | 'retry'."""
-    req = urllib.request.Request(
-        conf["supabase_url"] + "/rest/v1/rpc/eg_mdm_heartbeat",
-        data=json.dumps({"p_token": conf["device_token"], "p_info": info}).encode(),
-        method="POST",
-        headers={"apikey": conf["anon_key"], "Authorization": "Bearer " + conf["anon_key"],
-                 "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT):
-            return "ok"
-    except urllib.error.HTTPError as e:
-        return "auth" if e.code == 401 else "retry"
-    except Exception:
-        return "retry"
-
-
-def rpc_once(conf, fn, payload):
-    """One attempt, no queue. Returns ('ok', body) | ('auth', '') | ('retry', '')."""
+def _call(conf, fn, payload):
+    """One POST to a database function, authenticated by the device token.
+    -> ('ok', status, body) | ('http', code, '') | ('net', exception name, ''). Never raises."""
     req = urllib.request.Request(
         conf["supabase_url"] + "/rest/v1/rpc/" + fn,
         data=json.dumps({"p_token": conf["device_token"], **payload}).encode(), method="POST",
@@ -166,11 +125,42 @@ def rpc_once(conf, fn, payload):
                  "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return "ok", r.read().decode()
+            body = r.read().decode() if hasattr(r, "read") else ""
+            return "ok", getattr(r, "status", 200), body
     except urllib.error.HTTPError as e:
-        return ("auth", "") if e.code == 401 else ("retry", "")
-    except Exception:
-        return "retry", ""
+        return "http", e.code, ""
+    except Exception as e:                          # DNS, timeout, TLS, reset
+        return "net", type(e).__name__, ""
+
+
+def post(conf, ev):
+    """Returns ('ok'|'retry'|'auth'|'dead', detail) for one queued event."""
+    if ev.get("type") == "app_snapshot":            # the server diffs it against the official list
+        kind, code, _ = _call(conf, "eg_mdm_snapshot", {"p_snapshot": ev})
+    else:
+        kind, code, _ = _call(conf, "eg_report_mdm_event", {"p_event": ev})
+    if kind == "ok":
+        return "ok", str(code)
+    if kind == "net":
+        return "retry", code
+    if code == 401:
+        return "auth", "401"
+    if code in (400, 422):
+        return "dead", str(code)
+    return "retry", f"http {code}"                  # 403/404/429/5xx: server-side issue, keep
+
+
+def rpc_once(conf, fn, payload):
+    """One attempt, no queue. Returns ('ok', body) | ('auth', '') | ('retry', '')."""
+    kind, code, body = _call(conf, fn, payload)
+    if kind == "ok":
+        return "ok", body
+    return ("auth" if kind == "http" and code == 401 else "retry"), ""
+
+
+def heartbeat(conf, info):
+    """One attempt, no queue: a late beat would hide an outage. Returns 'ok' | 'auth' | 'retry'."""
+    return rpc_once(conf, "eg_mdm_heartbeat", {"p_info": info})[0]
 
 
 def main_oneshot(cmd, args):
