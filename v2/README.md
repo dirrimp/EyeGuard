@@ -10,7 +10,6 @@ is deployed by the Mac, router or G11 installers.
   forgetting a flag causes repeat or missing emails. Example: in the repo's `eg_check_phone`, "router watcher
   offline" shares `watcher_alerted` with the tamper alert, whose reset branch re-arms it, so it repeats about every
   2 minutes while the watcher is down.
-- **Anyone holding the public anon key can post a heartbeat** for the Mac or router.
 
 ## Shape of v2
     devices report facts  ->  one server evaluates rules  ->  one incident per rule  ->  one outbox
@@ -39,7 +38,7 @@ is deployed by the Mac, router or G11 installers.
    of them (v1's separate jobs do not share that fate). v2 needs a watchdog on `eg2.tick` outside `eg2`, and a
    failing rule must not stop the others.
 4. Cut over one rule group at a time (Dad): `select eg2.go_live(rule)`, unschedule the matching v1 job. Rollback: reschedule the v1 job.
-5. One authenticated heartbeat call per device (per-device token), replacing the anon heartbeat functions.
+5. One heartbeat call per device.
 6. Devices: one shared reporter library (queue, retry, state files) used by Mac, router and G11, then rewrite each
    monitor on it behind its existing tests.
 
