@@ -205,7 +205,8 @@ union all
 select 'mdm.stale',
        case when not fresh then null
             when coalesce(stalest_apps_age_s, 0) <= 10800 then false
-            when enrolled_count > 0 and not coalesce(unreachable_alerted, false) then true end,
+            when enrolled_count > 0 and not coalesce(unreachable_alerted, false)
+                 and not exists (select 1 from eg2.incident where rule = 'mdm.unreachable' and closed_at is null) then true end,
        round(stalest_apps_age_s / 3600.0, 1) || ' hours'
   from mdm;
 
