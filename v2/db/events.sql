@@ -95,6 +95,7 @@ begin
   return NEW;
 exception when others then
   raise warning 'eg2.on_flag: % (flag row kept)', sqlerrm;
+  perform eg2.broken('on_flag failed for a new flag row: ' || sqlerrm);
   return NEW;
 end $$;
 
@@ -136,6 +137,7 @@ begin
   return NEW;
 exception when others then
   raise warning 'eg2.on_mdm: % (event row kept)', sqlerrm;
+  perform eg2.broken('on_mdm failed for a new event row: ' || sqlerrm);
   return NEW;
 end $$;
 
@@ -191,6 +193,7 @@ begin
   return NEW;
 exception when others then
   raise warning 'eg2.on_boot: % (boot row kept)', sqlerrm;
+  perform eg2.broken('on_boot failed for a new boot row: ' || sqlerrm);
   return NEW;
 end $$;
 

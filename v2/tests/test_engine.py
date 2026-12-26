@@ -123,6 +123,35 @@ do $$ begin
     raise exception 'FAIL anon can reach eg2'; end if;
   raise notice 'ok   live mode sends once; anon is locked out';
 end $$;
+
+-- two senders at once: a row another session holds must not be sent again
+create extension dblink;
+create sequence public.attempts;   -- a sequence is not rolled back, so it counts every try
+create or replace function public.eg_send_email(subject text, html text) returns void language sql as $$ select nextval('public.attempts'); $$;
+select healthy(); select eg2.go_live('mac.detector');
+insert into eg2.outbox (rule, subject, html) values ('mac.detector', 's', 'h');
+select dblink_connect('other', 'host=127.0.0.1 user=postgres dbname=postgres');
+select dblink_exec('other', 'begin');
+select * from dblink('other', 'select id from eg2.outbox for update') as t(id bigint);
+set lock_timeout = '3s';
+select eg2.deliver();
+do $$ begin
+  if (select is_called from public.attempts) then raise exception 'FAIL a locked email was sent a second time'; end if;
+  raise notice 'ok   a row held by another sender is skipped';
+end $$;
+select dblink_exec('other', 'commit');
+select eg2.deliver();
+do $$ begin
+  if (select last_value from public.attempts) <> 1 or not (select is_called from public.attempts) then raise exception 'FAIL released row not sent once'; end if;
+  raise notice 'ok   ...and sent once when released';
+end $$;
+
+-- one broken query must not silence the rest
+create function eg2.boom() returns boolean language plpgsql as $$ begin raise exception 'boom'; end $$;
+do $$ begin execute format('create or replace view eg2.state as %s union all select %L, eg2.boom(), null::text',
+  rtrim(pg_get_viewdef('eg2.state'::regclass), ';'), 'mac.anomaly'); end $$;
+select healthy(); update device_status set last_heartbeat = now() - interval '4 minutes';
+select expect('one broken query: the others still alert, and it is reported', 'engine.broken', 'mac.dark');
 """
 
 

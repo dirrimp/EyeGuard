@@ -92,6 +92,18 @@ do $$ begin
 end $$;
 truncate eg2.outbox;
 
+-- an alert that cannot be built is reported, and the flag row is kept
+truncate eg2.outbox;
+create or replace function eg2.flag_mail(f public.flags) returns table (rule text, subject text, html text)
+  language plpgsql as $$ begin raise exception 'boom'; end $$;
+select flag('flagged', 'nudity', 'Safari', 'unbuildable');
+select flag('flagged', 'nudity', 'Safari', 'unbuildable 2');
+do $$ begin
+  if (select count(*) from eg2.outbox where rule = 'engine.broken') <> 1 then raise exception 'FAIL broken alert not reported once'; end if;
+  if (select count(*) from public.flags where window_title like 'unbuildable%') <> 2 then raise exception 'FAIL flag row lost'; end if;
+  raise notice 'ok   an unbuildable alert is reported once, rows kept';
+end $$;
+
 -- a broken mailer path must never lose the flag row
 alter table eg2.outbox rename to outbox_gone;
 select flag('flagged', 'nudity', 'Safari', 'kept');
