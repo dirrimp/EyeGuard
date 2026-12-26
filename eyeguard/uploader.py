@@ -381,6 +381,8 @@ class SupabaseUploader:
             if not self.pending_path.exists():
                 return
             batch = self._queued_lines()[:self._MAX_PER_FLUSH]
+        if not batch:
+            return
         sent_lines: list[str] = []
         for line in batch:
             try:

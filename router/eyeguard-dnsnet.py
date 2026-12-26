@@ -1279,7 +1279,7 @@ def _capture(what, iface, filt, on_line_factory, **spawn):
 def _on_dns_line(line):
     p = parse_dns_query(line)
     local = p and _from_device(p[0])
-    if local:
+    if local is not None:
         on_dns(p[0], p[1], p[2], local, qtype=p[3])
 
 
@@ -1287,7 +1287,7 @@ def _on_flow_line(proto):
     def on_line(line):
         f = parse_flow_line(line)
         local = f and _from_device(f[0])
-        if local:
+        if local is not None:
             on_flow(f[0], f[2], f[3], proto, local, tor_all())
     return on_line
 
@@ -1295,7 +1295,7 @@ def _on_flow_line(proto):
 def _on_wg_line(line):
     f = parse_flow_line(line)
     local = f and _from_device(f[0])
-    if local:
+    if local is not None:
         on_wg_handshake(f[0], f[2], f[3], local)
 
 
@@ -1306,7 +1306,7 @@ def _sni_lines():
         pkt = asm.feed(line)
         h = parse_client_hello(pkt) if pkt is not None else None
         local = h and _from_device(h["src"])
-        if local:
+        if local is not None:
             on_sni(h["src"], h["dst"], h["sni"], h["ech"], h["cut"], local)
     return on_line
 

@@ -80,37 +80,43 @@ def hello(sni):
 feeds = {"dns_loop": [dns_line() for _ in range(3000)], "flow_loop": [flow_line() for _ in range(2000)],
          "udp_loop": [flow_line() for _ in range(1000)], "wg_loop": [flow_line() for _ in range(500)],
          "sni_loop": [l for _ in range(500) for l in hello(rng.choice(NAMES))]}
-results = []
-for name, path in (("v1", tmp / "v1.py"), ("v2", ROOT / "router" / "eyeguard-dnsnet.py")):
-    m = load(name, path)
-    rows = []
-    clock = [1_000_000.0]
-    def tick():
-        clock[0] += 0.5
-        return clock[0]
-    m.time.time, real_time = tick, m.time.time
-    m._emit = rows.append
-    m.now_iso = lambda: "T"
-    m.local_ips = lambda *a, **k: {"192.168.8.1", "127.0.0.1"}
-    m.device_label = lambda ip: ip
-    m.identify = lambda ip: {"name": ip}
-    m.excluded_by_mac = lambda *a: set()
-    m.covered_by_live_monitor = lambda ip, cls, now=None: False
-    m._VPN.update(starts=[m._ip2int("198.18.0.0")], ends=[m._ip2int("198.18.0.255")])
-    m._TOR["all"] = {"93.184.216.34"}
-    for loop, lines in feeds.items():
-        drive(m, loop, lines)
-    m.sweep_pending(clock[0] + 100)
-    m.time.time = real_time
-    stats = {k: v for k, v in m._STATS.items() if k != "since"}
-    results.append((rows, stats, m._PENDING))
-(r1, s1, p1), (r2, s2, p2) = results
-ok = r1 == r2 and s1 == s2 and p1 == p2
-print(f"v1 rows={len(r1)} v2 rows={len(r2)} stats equal={s1 == s2}")
-if not ok:
-    for a, b in zip(r1, r2):
-        if a != b:
-            print(a, b, sep="\n"); break
-    print({k: (s1.get(k), s2.get(k)) for k in set(s1) | set(s2) if s1.get(k) != s2.get(k)})
-print("PASSED: network monitor parity" if ok and len(r1) > 100 else "FAILED")
-sys.exit(0 if ok and len(r1) > 100 else 1)
+def compare(local):
+    results = []
+    for name, path in (("v1", tmp / "v1.py"), ("v2", ROOT / "router" / "eyeguard-dnsnet.py")):
+        m = load(name, path)
+        rows = []
+        clock = [1_000_000.0]
+        def tick():
+            clock[0] += 0.5
+            return clock[0]
+        m.time.time, real_time = tick, m.time.time
+        m._emit = rows.append
+        m.now_iso = lambda: "T"
+        m.local_ips = lambda *a, **k: set(local)
+        m.device_label = lambda ip: ip
+        m.identify = lambda ip: {"name": ip}
+        m.excluded_by_mac = lambda *a: set()
+        m.covered_by_live_monitor = lambda ip, cls, now=None: False
+        m._VPN.update(starts=[m._ip2int("198.18.0.0")], ends=[m._ip2int("198.18.0.255")])
+        m._TOR["all"] = {"93.184.216.34"}
+        for loop, lines in feeds.items():
+            drive(m, loop, lines)
+        m.sweep_pending(clock[0] + 100)
+        m.time.time = real_time
+        stats = {k: v for k, v in m._STATS.items() if k != "since"}
+        results.append((rows, stats, m._PENDING))
+    (r1, s1, p1), (r2, s2, p2) = results
+    ok = r1 == r2 and s1 == s2 and p1 == p2
+    print(f"v1 rows={len(r1)} v2 rows={len(r2)} stats equal={s1 == s2}")
+    if not ok:
+        for a, b in zip(r1, r2):
+            if a != b:
+                print(a, b, sep="\n"); break
+        print({k: (s1.get(k), s2.get(k)) for k in set(s1) | set(s2) if s1.get(k) != s2.get(k)})
+    return ok and len(r1) > 100
+
+
+# the second case: the router's address lookup returned nothing; every event must still be reported
+ok = all([compare({"192.168.8.1", "127.0.0.1"}), compare(set())])
+print("PASSED: network monitor parity" if ok else "FAILED")
+sys.exit(0 if ok else 1)
