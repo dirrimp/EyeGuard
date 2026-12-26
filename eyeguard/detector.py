@@ -35,13 +35,7 @@ class Detection:
 
 
 class NudeNetStage:
-    """Stage 1: fast explicit-exposure short-circuit.
-
-    Runs NudeNet and FLAGs the frame only when an `explicit_labels` region (actual
-    exposure) scores >= flag_threshold — a cheap way to catch obvious nudity
-    without the heavier CLIP pass. Everything else returns SAFE and is handed to
-    the CLIP arbiter, which makes the real call on suggestive/borderline content.
-    """
+    """Stage 1: FLAG at once when an `explicit_labels` region scores >= flag_threshold. All else goes to CLIP."""
 
     def __init__(self, explicit_labels: list[str], flag_threshold: float):
         self.explicit_labels = set(explicit_labels)
@@ -88,21 +82,12 @@ class NudeNetStage:
 
 
 class ClipArbiter:
-    """Stage 2: CLIP zero-shot concept scorer.
-
-    Lightweight alternative to a generative VLM — fits an 8GB machine (~0.5GB,
-    ~150ms/frame at the configured tiling). Embeds the frame (and overlapping
-    tiles) and scores three concept groups head-to-head: `explicit_prompts` (RED),
-    `suggestive_prompts` (YELLOW), and `safe_prompts`. Each group is represented
-    by its single best-matching prompt; those three are softmaxed against each
-    other, so a flag only wins when it beats the best SAFE concept for that image.
-
-    All inference is local: clip_vision.onnx runs on onnxruntime, prompt
-    embeddings are precomputed (clip_assets/text_features.npz), image
-    preprocessing is vendored (clip_preprocess.py). If the model or asset is
-    missing / stale, `available` stays False and the pipeline fails open
-    (frames recorded as "review", not flagged).
-    """
+    """Stage 2: CLIP zero-shot scorer, fully local (about 0.5 GB, ~150 ms a frame on an 8 GB Mac).
+    
+    The frame and overlapping tiles are scored against three prompt groups (RED, YELLOW, safe); each
+    group's best prompt is softmaxed against the others, so a flag must beat the best safe concept.
+    If the model or the prompt asset is missing or stale, `available` stays False and frames are
+    recorded as "review", not flagged."""
 
     DEFAULT_MODEL_ID = "openai/clip-vit-base-patch32"
 
@@ -112,31 +97,20 @@ class ClipArbiter:
                  tile_grid: int = 1, tile_penalty: float = 0.12,
                  min_content_std: float = 12.0,
                  tile_red_nudenet_min: float | None = None):
-        # Two tiers: explicit_prompts -> RED (FLAGGED), suggestive_prompts ->
-        # YELLOW (ALERT). safe_prompts give CLIP neutral concepts to prefer.
         self.explicit_prompts = explicit_prompts
         self.suggestive_prompts = suggestive_prompts
         self.safe_prompts = safe_prompts
         self.red_threshold = red_threshold
         self.yellow_threshold = yellow_threshold
         self.model_id = model_id or self.DEFAULT_MODEL_ID
-        # tile_grid > 1 splits each frame into an NxN grid of overlapping tiles
-        # (plus the full frame) so small on-screen windows aren't drowned out by
-        # the surrounding desktop. Each tile is scored independently; the frame
-        # takes the most severe tier any tile reaches.
+        # tile_grid > 1: score overlapping tiles too, so a small window is not drowned out.
         self.tile_grid = max(1, tile_grid)
-        # Tiles are zoomed and noisier than the full frame, so they must clear a
-        # HIGHER bar to flag (threshold + tile_penalty). This stops a single tile
-        # that zoomed into a clothed torso from turning the whole frame red.
+        # Tiles are noisier, so they need threshold + tile_penalty.
         self.tile_penalty = tile_penalty
-        # Min grayscale std for a crop to be considered "has content" worth
-        # scoring. Below this = blank/uniform -> never flags.
+        # Below this grayscale std a crop is blank and never flags.
         self.min_content_std = min_content_std
-        # Tile-only CLIP RED corroboration (None = off, the historical behaviour).
-        # A RED reached ONLY by a zoomed tile (the full frame does not itself reach RED)
-        # stays RED only if NudeNet also saw at least this much exposure somewhere in the
-        # frame; otherwise it is reported as YELLOW. Full-frame REDs and NudeNet's own
-        # >= flag_threshold REDs are never touched.
+        # Off when None. A RED reached only by a tile needs this much NudeNet exposure, else it is
+        # reported as YELLOW. Full-frame REDs and NudeNet's own REDs are never touched.
         self.tile_red_nudenet_min = tile_red_nudenet_min
         self._text_features = None
         self._preprocess_images = None
@@ -155,13 +129,7 @@ class ClipArbiter:
             model_dir = Path(__file__).resolve().parent.parent / "models"
             so = ort.SessionOptions()
             so.intra_op_num_threads = 2          # modest CPU/RAM
-            # Captures are periodic (~15-20s apart), not a stream -- there is no
-            # benefit to ORT holding a pre-grown CPU arena or a whole-graph
-            # activation-memory plan resident between inferences. Both off =
-            # allocate per run, free after; numerically identical output, a
-            # few ms slower per call, materially smaller steady-state
-            # MALLOC_LARGE footprint (2026-09-10 profiling: MALLOC_LARGE was
-            # ~1.7G logical of a 1.71G phys_footprint).
+            # Captures are ~15-20 s apart: no CPU arena or memory pattern, which held ~1.7 GB (2026-09-10).
             so.enable_cpu_mem_arena = False
             so.enable_mem_pattern = False
             providers = ["CPUExecutionProvider"]
@@ -169,15 +137,8 @@ class ClipArbiter:
                                              sess_options=so, providers=providers)
             self._logit_scale = float(json.loads(
                 (model_dir / "clip_meta.json").read_text())["logit_scale"])
-            # Prompt embeddings are precomputed offline (tools/build_text_
-            # features.py) and shipped as a committed asset -- the CLIP text
-            # encoder (clip_text.onnx, ~240MB) and a BPE tokenizer
-            # (transformers) are only ever needed for this one-time encode, so
-            # neither is loaded in the resident process anymore (2026-09-10).
-            # A prompts/model-id hash guards against the asset going stale:
-            # edit the prompts in config.yaml without regenerating and the
-            # arbiter goes unavailable with a loud error rather than scoring
-            # against the wrong concepts.
+            # Embeddings are prebuilt by tools/build_text_features.py. The hash makes an edited prompt
+            # list fail loudly instead of scoring against the wrong concepts.
             blob = json.dumps({"e": list(self.explicit_prompts),
                                "s": list(self.suggestive_prompts),
                                "f": list(self.safe_prompts),
@@ -229,11 +190,7 @@ class ClipArbiter:
             crops = [c.convert("RGB") for c in self._crops(image)]
             r, y = self._n_red, self._n_yellow
 
-            # Content gate: a near-blank / uniform crop (blank screen, solid
-            # background, empty page) has nothing to flag, but CLIP's head-to-head
-            # still picks *some* winner — often a suggestive prompt on empty
-            # pixels. Skip crops whose grayscale std is below min_content_std; if
-            # every crop is blank, the frame is SAFE outright.
+            # Content gate: CLIP still picks a winner on blank pixels, so blank crops are skipped.
             stds = np.array([
                 float(np.asarray(c.convert("L"), dtype=np.float32).std())
                 for c in crops])
@@ -291,9 +248,7 @@ class ClipArbiter:
 
     @staticmethod
     def _tier_hit(mass_per_crop, thr_per_crop):
-        """Return (hit, crop_idx, mass). A hit needs a crop whose mass clears its
-        own threshold; report the highest-mass crop that did. If none clear,
-        report the highest-mass crop anyway (for the SAFE reason string)."""
+        """(hit, crop, mass): the strongest crop over its own threshold, else the strongest crop (for the SAFE reason)."""
         exceed = mass_per_crop >= thr_per_crop
         if bool(exceed.any()):
             masked = np.where(exceed, mass_per_crop, -1.0)
@@ -315,9 +270,7 @@ class Detector:
         # Explicit exposure short-circuits straight to a flag.
         if result.verdict is Verdict.FLAGGED:
             return result
-        # Otherwise let CLIP judge EVERY frame directly (it's cheap). NudeNet no
-        # longer gates it — that gating was causing missed gym-clothes / gestures
-        # / clothed-but-revealing frames NudeNet didn't register as body regions.
+        # CLIP judges EVERY other frame: gating it on NudeNet missed clothed-but-revealing frames.
         if self.arbiter is not None:
             verdict, reason = self.arbiter.arbitrate(image, nudenet_top=result.top_score)
             result.verdict = verdict

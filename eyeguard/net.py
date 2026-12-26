@@ -1,52 +1,10 @@
-"""Shared HTTPS transport: route every call off the system default route.
+"""Shared HTTPS transport: every call leaves by the physical interface, not the default route.
 
-The default route is often an on-demand VPN tunnel (confirmed live
-2026-08-17: scutil flags it "Transient Connection", and it was caught
-mid-DNS-resolution-failure during a real gone-dark investigation). This Mac's
-own network state shouldn't be able to interrupt the accountability channel,
-so every request binds to the physical interface directly via IP_BOUND_IF,
-independent of whatever the tunnel is doing at that moment. IP_BOUND_IF=25,
-confirmed from this machine's own /usr/include/netinet/in.h (not guessed).
-
-Originally built directly inside uploader.py (2026-08-19); extracted here
-2026-08-25 after the admin-trust-pivot session added session_watcher.py and
-deploy_watcher.py, both of which reinvented raw urllib.request.urlopen()
-networking and so never got this fix -- confirmed live via their own logs
-hitting the identical tunnel-instability error signatures uploader.py used to
-hit before this existed. session_watcher.py's heartbeat is especially
-exposed: at its 120s check_seconds, just TWO consecutive network blips (240s)
-exceed eg_check_gone_dark()'s 3-minute staleness threshold for
-watcher_last_heartbeat -- a much tighter margin than the old vault daemon's
-60s retry cycle ever had. All Supabase/GitHub-calling code in this project
-should import `opener` from here rather than using urllib.request.urlopen()
-directly, so this fix can't silently miss a future new file the same way.
-
-GAP FOUND + FIXED (2026-08-31): the interface-binding above only ever
-protected the DATA connection -- `sock.connect((self.host, self.port))`
-still resolves `self.host` via the system's own DNS resolver first, before
-the bound socket is even created. Confirmed live via `scutil --dns`: this
-Mac's ENTIRE DNS resolution goes through the WireGuard tunnel's own
-nameserver (10.1.0.1, over utun0) -- there is no separate resolver for the
-physical interface at all. So the exact instability this file was built to
-route around (an unstable on-demand tunnel) was still able to break every
-single request at the hostname-lookup step, regardless of the interface bind
-that happens after. Confirmed live: session_watcher.py's own log full of
-"nodename nor servname provided" even while on ordinary home wifi, tracing
-directly to tunnel renegotiation blips. This explained a real share of the
-"monitoring went dark"/"session watcher went dark" alert noise that
-survived every other fix in this project's history -- not sleep, not the
-phone wg_peer bug, a genuine DNS-resolution gap in this exact file.
-
-Fix: resolve the hostname ourselves via a hand-rolled DNS-over-UDP query,
-sent on a socket ALSO bound to the physical interface via the same
-IP_BOUND_IF mechanism -- so hostname lookup is now just as tunnel-
-independent as the data connection already was. Queries a short list of
-well-known public resolvers (Cloudflare, then Google) for resilience against
-either one being briefly unreachable. Falls back to ordinary system
-resolution (today's existing behavior) on ANY failure -- a parse error, a
-timeout, an unexpected response shape -- so this can only ever ADD a more
-reliable path, never remove the one that worked before this existed.
-"""
+The default route is often an on-demand VPN tunnel, and its blips caused false "went dark" alerts.
+So both the connection (IP_BOUND_IF, 25 per netinet/in.h) and the DNS lookup (our own UDP query to
+public resolvers) are bound to the physical interface. Any failure falls back to the system's normal
+behaviour, so this only adds a path. All Supabase/GitHub code must use `opener` from here, not
+urllib.request.urlopen()."""
 
 from __future__ import annotations
 
@@ -60,20 +18,12 @@ import urllib.request
 
 _IP_BOUND_IF = 25
 
-# Well-known public resolvers, tried in order. Two independent providers so
-# one being briefly unreachable (its own outage, or blocked on this specific
-# network) doesn't take hostname resolution down with it.
+# Two independent providers, tried in order.
 _DNS_SERVERS = ("1.1.1.1", "8.8.8.8")
 
 
 def physical_interface() -> str | None:
-    """First non-tunnel interface in macOS's own priority order (scutil
-    --nwi's own "Network interfaces:" line -- the same list macOS itself
-    uses to pick the default route), or None if none found. Re-checked on
-    every connection attempt (not cached) since the active interface can
-    change -- Wi-Fi<->Ethernet, docking -- while a process runs for days.
-    Never raises: a scutil hiccup should fall back to default routing, not
-    break every request."""
+    """First non-tunnel interface in scutil --nwi's priority order, or None. Not cached (it can change). Never raises."""
     try:
         out = subprocess.run(["scutil", "--nwi"], capture_output=True,
                               text=True, timeout=5).stdout
@@ -106,11 +56,7 @@ def _encode_qname(hostname: str) -> bytes:
 
 
 def _skip_name(buf: bytes, offset: int) -> int:
-    """Advances past a (possibly compressed) DNS name starting at `offset`,
-    returning the offset immediately after it. Only needs to handle what a
-    well-formed response actually contains -- raises on anything else, which
-    the caller treats as "give up, fall back to system resolution", same as
-    every other failure mode here."""
+    """Offset just past a (possibly compressed) DNS name. Raises on malformed data; the caller then falls back."""
     while True:
         length = buf[offset]
         if length == 0:
@@ -121,11 +67,7 @@ def _skip_name(buf: bytes, offset: int) -> int:
 
 
 def _dns_query_a(hostname: str, iface: str, server: str) -> str | None:
-    """One A-record query to `server`, over a socket bound to `iface`.
-    Returns the first A record's dotted-quad string, or None if the query
-    failed, timed out, or the response didn't parse as expected -- never
-    raises, this is always a best-effort attempt with a real fallback
-    waiting behind it."""
+    """One A query to `server` over `iface`: the first address, or None if the answer is unusable."""
     qname = _encode_qname(hostname)
     txn_id = int.from_bytes(os.urandom(2), "big")
     # header: id, flags(recursion desired), qdcount=1, an/ns/ar=0
@@ -156,11 +98,7 @@ def _dns_query_a(hostname: str, iface: str, server: str) -> str | None:
 
 
 def resolve_via_physical_interface(hostname: str, iface: str) -> str | None:
-    """Tries each server in _DNS_SERVERS in turn; returns the first
-    successful A-record answer, or None if all fail. Every failure mode
-    (network error, malformed response, timeout) is swallowed here -- the
-    caller's own fallback to system resolution is the safety net, not this
-    function raising."""
+    """The first answer from _DNS_SERVERS, or None. Swallows every failure: the system resolver is the fallback."""
     for server in _DNS_SERVERS:
         try:
             ip = _dns_query_a(hostname, iface, server)
@@ -173,33 +111,9 @@ def resolve_via_physical_interface(hostname: str, iface: str) -> str | None:
 
 @contextlib.contextmanager
 def hardened_dns():
-    """Confirmed live (2026-09-04): eyeguard/findmy_watcher.py hit the
-    exact same "nodename nor servname provided" DNS failure this whole
-    module exists to route around (idmsa.apple.com, while on the AmneziaWG
-    tunnel at the station) -- but pyicloud manages its own requests.Session()
-    internally, with no way to hand it this module's own physical-
-    interface-bound opener the way every other HTTP call in this project
-    already does. socket.getaddrinfo is the one layer pyicloud (via
-    requests -> urllib3) can't avoid going through, so this patches THAT
-    instead, narrowly, for the duration of a `with` block.
-
-    Every lookup made inside the block tries resolve_via_physical_interface()
-    first; only on failure (or no physical interface found) does it fall
-    through to the ORIGINAL system resolver -- so this can only ever ADD a
-    more reliable path, never remove the one that worked before this
-    existed. Restores the original getaddrinfo unconditionally on exit,
-    even on an exception, so a caller elsewhere in the same process is
-    never left with a patched resolver by accident.
-
-    Does NOT bind the actual data connection to the physical interface the
-    way _BoundHTTPSConnection does for this project's own HTTP calls (see
-    this module's own docstring for why DNS alone wasn't originally
-    considered sufficient) -- pyicloud/requests/urllib3 don't expose a
-    clean hook for that the way http.client.HTTPSConnection.connect() does.
-    Accepted, narrower scope: this fixes the DNS-resolution failure mode
-    actually observed and confirmed live; a tunnel instability that
-    manifests as a data-connection failure AFTER successful DNS resolution
-    is not covered by this specific fix."""
+    """For libraries we cannot hand `opener` to (pyicloud): inside the block, getaddrinfo asks via the
+    physical interface first and falls back to the system resolver. Always restored on exit.
+    Fixes DNS only; the data connection is not bound."""
     original = socket.getaddrinfo
     iface = physical_interface()
 
@@ -221,20 +135,8 @@ def hardened_dns():
 
 
 def general_internet_reachable() -> bool:
-    """Best-effort: is there a path to the general internet right now at
-    all, independent of Supabase specifically and independent of DNS (a raw
-    IP connect to the same well-known resolvers already used above, bound
-    to the physical interface like everything else here)? Used only to tell
-    "the whole network is genuinely down" (nothing risky possible either)
-    apart from "this Mac's path to Supabase specifically is broken while
-    the rest of the internet works fine" -- see uploader.py's
-    note_screen_asleep()'s sibling reasoning and _heartbeat_failed()'s use
-    of this. Feeds only a RETROACTIVE follow-up email once reconnected
-    (eg_report_network_gap), never the real-time gone-dark alert itself,
-    which must stay fail-safe and unconditional regardless of what this
-    returns -- a client that can't reach the internet also can't call the
-    RPC that reports it couldn't. Never raises: any failure here just means
-    "couldn't confirm reachable" (False), not "confirmed unreachable"."""
+    """Is any internet reachable (raw TCP to the public resolvers, no DNS)? Only words a later
+    "network gap" report; it never gates the real-time gone-dark alert. False means "not confirmed"."""
     iface = physical_interface()
     for ip in _DNS_SERVERS:  # 1.1.1.1 / 8.8.8.8 -- effectively always-up anycast
         sock = None
@@ -255,11 +157,7 @@ def general_internet_reachable() -> bool:
 
 
 class _BoundHTTPSConnection(http.client.HTTPSConnection):
-    """Binds to the physical interface before connecting, so this request's
-    route is independent of the system default route. Falls back to normal
-    (default-route-following) behavior if no physical interface is found or
-    the bind/connect itself fails -- this can only ever ADD a more reliable
-    path, never remove the one that already existed before this."""
+    """Connects from the physical interface; falls back to the default route if it cannot."""
 
     def connect(self):
         iface = physical_interface()
@@ -272,13 +170,7 @@ class _BoundHTTPSConnection(http.client.HTTPSConnection):
             sock.setsockopt(socket.IPPROTO_IP, _IP_BOUND_IF, ifindex)
             if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
                 sock.settimeout(self.timeout)
-            # Resolve via the physical interface first, bypassing the
-            # system resolver (which may depend entirely on an unstable
-            # tunnel -- see this file's module docstring). connect()ing to
-            # a bare IP string skips hostname resolution inside the socket
-            # call entirely, so this is immune to that failure mode once we
-            # have an IP. server_hostname stays the real hostname either
-            # way, for correct TLS SNI/certificate validation.
+            # Resolve over the same interface; TLS still checks the real host name.
             target = resolve_via_physical_interface(self.host, iface) or self.host
             sock.connect((target, self.port))
             self.sock = self._context.wrap_socket(sock, server_hostname=self.host)

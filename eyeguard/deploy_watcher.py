@@ -1,24 +1,8 @@
-"""Auto-deploy watcher -- root LaunchDaemon, admin-trust-model pivot.
+"""Auto-deploy: a root LaunchDaemon that ships main's newest commit and restarts the services.
 
-Polls GitHub's public API for main's latest commit. When it differs from
-what's actually deployed (the local repo's own HEAD -- no separate state
-needed, git already knows), pulls and restarts immediately, exactly what
-deploy/update.sh already does by hand. The only gate is the one that
-already existed: GitHub branch protection + Dad's own PR review to get a
-commit onto main in the first place. Once merged, it ships -- no second
-approval step, no password prompt.
-
-The repo is public, so reading commit history needs no token/credential on
-the monitored Mac at all -- nothing new to protect here.
-
-After deploying, calls eg_report_deploy() (supabase/deploy_watcher.sql) so
-Dad gets an email of what just shipped -- visibility, not a gate.
-
-Tamper-EVIDENT, not tamper-proof: an admin can kill this daemon (shows up
-as its own gone-dark condition, same mechanism as session_watcher.py) or
-edit its code (caught by the file-integrity manifest check, since this
-file is part of the covered eyeguard/*.py tree).
-"""
+The only gate is GitHub branch protection plus Dad's review. The repo is public, so no token is
+kept on the Mac. Each deploy emails Dad (eg_report_deploy). Tamper-evident only: killing it shows
+as gone-dark, editing it fails the integrity check."""
 
 from __future__ import annotations
 
@@ -63,11 +47,7 @@ def _latest_main_sha(owner: str, repo: str) -> str | None:
 
 
 def _commit_summary(owner: str, repo: str, base_sha: str, head_sha: str) -> str:
-    """One line per commit between what's deployed and what's incoming --
-    the same information update.sh's own `git log --oneline HEAD..origin/
-    main` confirmation prompt already showed, just captured for the
-    after-the-fact email instead of a terminal only Dad standing at the Mac
-    would have seen."""
+    """One line per incoming commit, for the deploy email."""
     data = _github_get(f"/repos/{owner}/{repo}/compare/{base_sha}...{head_sha}")
     if not isinstance(data, dict):
         return f"(commit list unavailable -- new commit is {head_sha[:9]})"
@@ -114,12 +94,7 @@ class DeployWatcher:
             r.read()
 
     def _deploy(self, sha: str, summary: str):
-        """Exactly what deploy/update.sh does by hand -- git reset --hard,
-        chown, restart the running components. Deploys to the exact sha
-        that was `main`'s tip when this cycle started, not whatever main
-        might have advanced to mid-deploy -- a merge landing in the middle
-        of this just gets picked up cleanly on the NEXT poll cycle instead
-        of being silently folded in."""
+        """Reset to the exact sha seen this cycle (a later merge waits for the next one), lock ownership, restart."""
         print(f"[deploy_watcher] {datetime.now().isoformat()} deploying {sha[:9]}...", flush=True)
         subprocess.run(["git", "-C", str(self.code_dir), "fetch", "origin",
                         "main"], check=True, timeout=60)
@@ -127,15 +102,8 @@ class DeployWatcher:
                         sha], check=True, timeout=60)
         subprocess.run(["chown", "-R", "root:wheel", str(self.code_dir)],
                        check=True, timeout=60)
-        # Re-lock the agent's .app bundle to root:wheel, non-user-writable.
-        # install_app.sh originally chowned it to the user; the interpreter
-        # inside it is hardened-runtime signed but lives outside the
-        # root-owned code tree and the file-integrity manifest, so a
-        # user-writable bundle means it could be swapped for an unhardened
-        # build. This makes a Standard user unable to; session_watcher's
-        # per-cycle csops check is the evidence half if it's swapped anyway
-        # (e.g. by someone with admin). Best-effort -- a chown hiccup must
-        # never abort a deploy.
+        # The .app holds the interpreter and is outside the manifest, so keep it root-owned and unwritable.
+        # Best effort: it must never abort a deploy.
         try:
             import sys
             p = Path(sys.executable).resolve()
@@ -161,19 +129,8 @@ class DeployWatcher:
                         "system/com.eyeguard.sessionwatcher"], timeout=30)
         self._rpc("eg_report_deploy", {"p_sha": sha, "p_summary": summary})
         print(f"[deploy_watcher] {datetime.now().isoformat()} deployed {sha[:9]}.", flush=True)
-        # Restart this daemon too -- unconditionally, same as monitor/
-        # sessionwatcher above, not gated on "did deploy_watcher.py itself
-        # change" (a future deploy could touch a shared module this file
-        # imports, e.g. net.py, with the same stale-code-in-memory problem).
-        # Confirmed live (2026-08-25): this PR's own fix to this file would
-        # otherwise never take effect on a running instance -- the process
-        # keeps executing whatever was already loaded, indefinitely, until
-        # something else restarts it. MUST be the last statement in this
-        # method: `kickstart -k` on your own label stops the calling process
-        # almost immediately, so everything above (deploy the code, restart
-        # the other services, report the deploy) has to have already fully
-        # completed. KeepAlive=true in the plist brings a fresh instance
-        # straight back up running the code that was just deployed.
+        # Restart this daemon too, or old code stays in memory. MUST be last: kickstart -k on our own label
+        # stops this process at once; KeepAlive brings it back.
         subprocess.run(["launchctl", "kickstart", "-k",
                         "system/com.eyeguard.deploywatcher"], timeout=30)
 
@@ -183,10 +140,8 @@ class DeployWatcher:
         if deployed is None or latest is None or latest == deployed:
             self._deferred = False
             return
-        # Never restart the monitor while the Mac is in a real sleep (2026-11-25): a deploy during a Maintenance DarkWake restarted it with no
-        # memory of the sleep, it sent an "alive" heartbeat, the Mac slept again, and "monitoring went dark" fired. Nothing can be watched while
-        # the Mac sleeps, so the update simply waits for the next check after a real wake. The marker is written by session_watcher's IOKit
-        # handler, is ignored after a reboot or after 24 hours, and a missing marker means awake (see sleep_marker.py).
+        # Never deploy during real sleep (2026-11-25): a restart in a DarkWake sends "alive", then goes dark.
+        # The marker comes from session_watcher and expires on reboot or after 24 h (sleep_marker.py).
         if sleep_marker.is_asleep(boot_epoch=sleep_marker.boot_epoch()):
             if not getattr(self, "_deferred", False):
                 print(f"[deploy_watcher] {datetime.now().isoformat()} update {latest[:9]} waiting: the Mac is in a real sleep; "
@@ -211,8 +166,7 @@ class DeployWatcher:
                 print(f"[deploy_watcher] {datetime.now().isoformat()} deploy step failed: {e} -- "
                       f"will retry next cycle", flush=True)
             except Exception as e:
-                # A bad check must never kill this daemon -- same rule as
-                # every other background watcher in this project.
+                # A bad check must never kill this daemon.
                 print(f"[deploy_watcher] {datetime.now().isoformat()} check raised {e!r} -- continuing",
                       flush=True)
             time.sleep(self.check_seconds)
