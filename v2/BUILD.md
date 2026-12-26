@@ -17,7 +17,7 @@ No PR for this branch until then.
 | G11 poller (poll.py) | not started | PRs #252/#253 touch it: merge or rebase them first |
 | Mac uploader | done, 828 -> 500 lines; Mac tests passed (b7c7d44) | tests/test_parity_uploader.py |
 | Mac session watcher | done, 862 -> 500 lines; Mac tests passed (598c3a3); SQL parts skipped, unchanged SQL | tests/test_parity_session_watcher.py |
-| Find My watcher (Mac and G11) | done, 1383 -> 961 lines; pyicloud tests need the Mac | v1 tests + tests/test_parity_findmy.py (one layout assertion changed) |
+| Find My watcher (Mac and G11) | done, 1383 -> 961 lines; pyicloud tests passed on the Mac (09ffc4e) | v1 tests + tests/test_parity_findmy.py (one layout assertion changed) |
 | Mac menubar, others | not started | |
 | Onn Android apps | not started | APK build and signing are not possible here |
 | Dashboard | not started | |
