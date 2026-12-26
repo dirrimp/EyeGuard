@@ -15,7 +15,7 @@ The trial copy sends nothing to the internet and saves no screen images.
        git clone --branch sauron/v2 https://github.com/dirrimp/EyeGuard.git ~/eyeguard-trial
        cd ~/eyeguard-trial && git checkout COMMIT
 
-3. System Settings > Privacy & Security > Screen Recording: turn **Terminal** on, then quit and reopen Terminal.
+3. System Settings > Privacy & Security > Screen & System Audio Recording (older macOS: Screen Recording): turn **Terminal** on, then quit and reopen Terminal.
    **You must turn it off again at the end.**
 
 ## Run it
@@ -36,7 +36,7 @@ Stop at once if the Mac gets slow or memory pressure turns red in Activity Monit
 9. Press Ctrl-C in the window. If the second icon stays, run: `pkill -f "eyeguard.menubar --config $HOME/eyeguard-trial-data"`
 10. Run: `cd ~/eyeguard-trial && /Applications/EyeGuard.app/Contents/Resources/python/bin/python3.12 -B v2/trial/kit.py summary`
     It prints counts only. Send that to Sauron.
-11. **Turn Terminal's Screen Recording off again.**
+11. **Turn Terminal's screen recording permission off again.**
 12. Delete the trial: `rm -rf ~/eyeguard-trial ~/eyeguard-trial-data`
     (The trial folder holds a log of your window titles and addresses. Do not send it to anyone.)
 
