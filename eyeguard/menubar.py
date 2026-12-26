@@ -82,17 +82,7 @@ class EyeGuardApp(rumps.App):
         self._drm_sticky_seconds = int(self._drm.get("sticky_seconds", 300))
         self._last_drm_title = None
         self._last_drm_time = 0.0
-        # Sticky DRM-service memory (2026-09-07): _drm_service() alone only
-        # matches when the app/URL/title currently CONTAINS a known service
-        # name -- but confirmed live, fullscreen DRM video routinely blanks
-        # the window title to None the moment playback actually starts (the
-        # exact moment the black-frame signature begins too), e.g. Safari's
-        # title went "Ant-Man | Disney+" -> None right as a real hour-long
-        # black stretch started. Without this, the match is lost at exactly
-        # the moment it's needed. Remembers the last confirmed (app, service)
-        # pair for a bounded window so a later title-less black frame from
-        # the SAME app still attributes correctly, instead of falling back
-        # to being reported as an unexplained capture failure.
+        # Fullscreen DRM video blanks the window title just as the black frames start: remember (app, service).
         self._drm_sticky_service = None
         self._drm_sticky_app = None
         self._drm_sticky_until = 0.0
@@ -250,16 +240,8 @@ class EyeGuardApp(rumps.App):
         self._frames_seen = {}
 
     def _check_memory_guard(self):
-        """Bound the agent's own resident memory, regardless of root cause --
-        see config.yaml's memory_guard block for the full reasoning. Reads
-        phys_footprint via the `footprint` command-line tool -- the SAME
-        metric Activity Monitor's Memory column shows, deliberately NOT `ps`'s
-        RSS column, which reads much lower and had already caused one real
-        mix-up this project (a live process showing ps-RSS=78MB actually had
-        phys_footprint=1.7GB). If footprint ever exceeds max_footprint_mb,
-        logs why and exits cleanly -- the LaunchAgent's KeepAlive relaunches
-        within seconds, comfortably under the 3-minute gone-dark threshold, so
-        this is invisible to the partner unless it starts happening often."""
+        """Restart (via KeepAlive, well inside the gone-dark threshold) if the footprint passes max_footprint_mb.
+        Uses `footprint`'s phys_footprint, as Activity Monitor does; ps RSS reads far lower."""
         import re
         import subprocess
         try:
@@ -283,14 +265,8 @@ class EyeGuardApp(rumps.App):
             os._exit(0)  # skip atexit/cleanup -- KeepAlive relaunch is the point
 
     def _check_log_tamper(self, log_path, uploader):
-        """Detect deletion, truncation, or in-place edits of flags.jsonl.
-        Retention resets the baseline (in _prune), so any shrink or content
-        change here is external editing. Content is verified by hash of the
-        previously-seen lines, not just a line count -- a line count alone
-        can't tell "grew normally" apart from "one earlier line was swapped
-        for different content while the total count stayed the same or grew",
-        which the hash catches. Reported immutably; the cloud record already
-        has this data independent of this file."""
+        """Deletion, truncation or in-place edits of flags.jsonl. The previously seen lines are hashed, because a
+        line count alone misses an edited line. Retention resets the baseline (in _prune)."""
         try:
             if log_path.exists():
                 lines = [ln for ln in log_path.read_text().splitlines()
@@ -388,29 +364,9 @@ class EyeGuardApp(rumps.App):
     # ---- power events (sleep / wake / shutdown) -----------------------------
 
     def _register_power_observers(self):
-        """Beacon a clean state on sleep + power-off (so a normal overnight
-        sleep or shutdown does NOT trigger a gone-dark alert), and go back to
-        alive on wake. A manual stop (launchctl unload) sends SIGTERM with NO
-        power-off notification, so it sends no clean beacon -> the monitor going
-        dark still alerts. That's the tamper-evidence we want.
-
-        ALSO registers for screensDidSleep/screensDidWake (2026-09-02) --
-        confirmed live via agent_diagnostic.log cross-referenced against
-        `pmset -g log`: 4 real "lost view of the screen" false alarms in one
-        night, NONE of them within recently_resumed()'s grace window of an
-        actual SYSTEM wake (that part of the fix is confirmed working --
-        checked a real system wake the same night, zero false alarm). These
-        4 were display-only sleep/wake -- the screen blanking on its own
-        idle timer while the Mac stayed fully awake and running the whole
-        time. NSWorkspaceWillSleep/DidWake are SYSTEM-sleep-specific and
-        never fire for this, so the grace period never engaged. This is
-        deliberately NOT wired to suspend()/resume() -- the Mac never
-        actually went offline, calling suspend() would incorrectly post
-        status='clean_shutdown' for a mere display blank, wrongly
-        suppressing OTHER real alerts (branch (a) gone-dark, branch (f)
-        suspend-abuse) that should still apply normally throughout. Only
-        extends the same recently_resumed() grace window uploader.py
-        already uses for real wakes."""
+        """Beacon a clean state on sleep and power-off so they raise no gone-dark alert; a manual stop gets no
+        notification, so it still alerts. Display-only sleep/wake (the screen blanking while the Mac stays
+        awake) only affects blind-screen reporting: calling suspend() there would hide real alerts."""
         try:
             from AppKit import NSWorkspace
             from Foundation import NSOperationQueue
@@ -428,13 +384,6 @@ class EyeGuardApp(rumps.App):
             nc.addObserverForName_object_queue_usingBlock_(
                 "NSWorkspaceScreensDidWakeNotification", None, q,
                 lambda n: self._screen_wake_event())
-            # The docstring above already described this pairing; the actual
-            # observer registration was missing until 2026-09-03 -- only the
-            # wake half existed, so nothing suppressed screen_ok=false for
-            # the SLEEP itself (only the short post-wake catch-up window),
-            # and a long, ordinary display sleep alerted "lost view of the
-            # screen" once the 2026-09-02 debounce fix let it persist past
-            # 2 minutes. See uploader.py's note_screen_asleep() docstring.
             nc.addObserverForName_object_queue_usingBlock_(
                 "NSWorkspaceScreensDidSleepNotification", None, q,
                 lambda n: self._screen_sleep_event())
@@ -442,20 +391,7 @@ class EyeGuardApp(rumps.App):
             print(f"[power] observer setup failed: {e}", flush=True)
 
     def _power_event(self, action: str, name: str):
-        """Confirmed live (2026-09-04): this used a bare print() with no
-        stdout capture configured in com.eyeguard.monitor.plist -- same
-        class of gap already closed once before for heartbeat fail/recover
-        (see uploader.py's _log_diag() docstring). Left a real incident
-        undiagnosable: three real system sleeps (confirmed via `pmset -g
-        log`) produced zero trace of whether NSWorkspaceWillSleepNotification
-        even fired for this process, let alone whether the resulting
-        suspend() beacon succeeded -- session_watcher.py's OWN IOKit
-        registration is confirmed (via ITS OWN log) to have missed all
-        three, and this file's silence meant there was no way to tell
-        whether the main app's separate, higher-level NSWorkspace-based
-        detection caught what IOKit didn't. Logging the notification firing
-        itself (not just success/failure, which _heartbeat_failed()/_ok()
-        already route to the same log) closes that specific gap."""
+        """The firing is logged even before the uploader exists, so a missed beacon can be diagnosed."""
         with self._power_lock:
             up = self._uploader
             if up is None:
@@ -471,9 +407,7 @@ class EyeGuardApp(rumps.App):
             pass
 
     def _screen_wake_event(self):
-        """Display-only wake -- see _register_power_observers()'s docstring.
-        Only extends the grace window; never touches _suspended or posts a
-        beacon, since the Mac was never actually offline."""
+        """Display-only wake: extend the grace window; no beacon."""
         with self._power_lock:
             up = self._uploader
             if up is None:
@@ -489,11 +423,7 @@ class EyeGuardApp(rumps.App):
             pass
 
     def _screen_sleep_event(self):
-        """Display-only sleep start -- see _register_power_observers()'s
-        docstring and uploader.py's note_screen_asleep(). Suppresses
-        screen_ok=false reporting for the whole sleep, not just a post-wake
-        grace window; never touches _suspended or posts a beacon, since the
-        Mac isn't actually offline."""
+        """Display-only sleep: hold blind-screen reports while the display is off; no beacon."""
         with self._power_lock:
             up = self._uploader
             if up is None:
@@ -549,9 +479,8 @@ class EyeGuardApp(rumps.App):
         return up
 
     def _install_uploader(self, uploader):
-        """Publish the uploader and replay any power event that arrived before it existed. Setting the uploader and taking the
-        deferred events happen under one lock, so an event is either deferred (and replayed here) or applied directly, never lost
-        and never applied twice. Only the LAST state of each kind is replayed (a sleep followed by a wake replays as a wake)."""
+        """Publish the uploader and replay a power event that arrived before it existed, under one lock so an event is
+        neither lost nor applied twice. Only the LAST state of each kind is replayed."""
         with self._power_lock:
             self._uploader = uploader
             power, screen = self._deferred_power, self._deferred_screen
@@ -604,15 +533,8 @@ class EyeGuardApp(rumps.App):
                 # Publish it last of these, so a replayed wake sends a heartbeat that already carries the status.
                 self._install_uploader(uploader)
 
-                # Deployed-code/config integrity: runs in this same process
-                # now (admin-trust-model pivot, 2026-08-24 -- there is no
-                # more separate root vault daemon to hold it). See
-                # integrity.py's module docstring for why fetching the
-                # manifest fresh from the server each cycle, rather than
-                # trusting a locally-shipped copy, is what makes this a real
-                # check rather than a check-yourself tautology.
-                # config.yaml is itself one of the checked files, so it must not be able to switch the check
-                # off or slow it down: "enabled" is ignored and the interval is capped.
+                # Deployed-code/config integrity (integrity.py fetches the manifest fresh from the server).
+                # config.yaml is itself checked, so it cannot switch the check off or slow it past 5 minutes.
                 fi_cfg = self.cfg.get("file_integrity", {})
                 sb_cfg = self.cfg.get("supabase", {})
                 threading.Thread(
