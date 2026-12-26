@@ -558,282 +558,26 @@ class EyeGuardApp(rumps.App):
             self._watching = True
             self._status_text = "watching"
 
-        last_probe = 0.0
-        last_seen_count = 0
-        last_growth_time = time.time()
-        # No new RAW captures (not analyzed frames -- those are legitimately
-        # skipped for a static screen, e.g. reading, which used to false-read
-        # as "frozen" after 2 minutes of a genuinely unchanging but healthy
-        # capture) this long while up = actually blind.
+        # No new RAW captures (unchanged frames are legitimately skipped) for this long while up = blind.
         FROZEN_SECONDS = 120
-        # A rejected Screen Recording grant returns the wallpaper (not black, not frozen), so ask
-        # macOS directly (booleans only, see capture_permission.py).
+        # A rejected Screen Recording grant returns the wallpaper, so also ask macOS (capture_permission.py).
         perm_watch = PermissionWatch()
-        # GREEN activity trail: how often to sample the active app/site, and how
-        # often to re-log the SAME location (a keepalive proving continued use).
-        act_sample = int(self._activity.get("sample_seconds", 20))
-        act_heartbeat = int(self._activity.get("heartbeat_seconds", 300))
-        last_activity = 0.0
-        last_activity_loc = None
-        last_activity_log = 0.0
-        # First self-test 60s in (after warm-up), then every self_test_secs.
-        last_self_test = time.time() - self._self_test_secs + 60
-        last_ext_scan = 0.0
-        last_vm_scan = 0.0
-        last_ocr = 0.0
-        last_mem_check = time.time()
+        now = time.time()
+        t = {"probe": 0.0, "ext": 0.0, "vm": 0.0, "ocr": 0.0, "activity": 0.0, "mem": now,
+             "selftest": now - self._self_test_secs + 60,       # first self-test 60 s in, after warm-up
+             "seen_count": 0, "growth": now, "frozen_after": FROZEN_SECONDS,
+             "activity_loc": None, "activity_log": 0.0}
         while not self._stop.is_set():
             try:
                 for frame in capturer.capture(skip_unchanged=True):
-                    result = detector.analyze(frame.image)
-                    with self._lock:
-                        self._frames_analyzed += 1
-                    if result.verdict in (Verdict.FLAGGED, Verdict.ALERT,
-                                          Verdict.REVIEW):
-                        ctx = capture_context()
-                        # Don't flag EyeGuard's own report/log windows.
-                        if is_ignored(ctx, self._ignore):
-                            continue
-                        # Context-aware risk: drop safe-context noise, grade the rest.
-                        grade = risk = None
-                        if self._risk_on:
-                            a = assess(result.verdict.value, result.reason, ctx,
-                                       self._risk)
-                            if not a["keep"]:
-                                continue
-                            grade, risk = a["grade"], a["risk"]
-                            if a.get("demote_to_alert"):
-                                result.verdict = Verdict.ALERT
-                        record = logger.log(result, frame.display_index,
-                                            frame.image, context=ctx,
-                                            grade=grade, risk=risk)
-                        if uploader is not None:
-                            uploader.enqueue(record)
-                        self._record_flag(result.verdict, ctx)
-
-                    # TEXT layer: OCR the frame (throttled) and flag explicit
-                    # text the image detector can't see — erotic text, chat, etc.
-                    if (self._ocr_on and uploader is not None
-                            and time.time() - last_ocr >= self._ocr_secs):
-                        last_ocr = time.time()
-                        try:
-                            from .textscan import ocr, match_terms
-                            hits = match_terms(ocr(frame.image), self._text_terms)
-                            if len(set(hits)) >= self._ocr_min:
-                                ctx = capture_context()
-                                if not self._is_suppressed(ctx):
-                                    uploader.enqueue(
-                                        logger.log_text(hits, "screen", ctx))
-                                    self._record_flag(Verdict.ALERT, ctx)
-                                    print(f"[text] explicit screen text "
-                                          f"{hits[:4]}", flush=True)
-                        except Exception:
-                            pass
-                # Periodic blindness probe (independent of the change filter):
-                # if the screen is consistently black, we lack Screen Recording.
-                if time.time() - last_probe > 15:
-                    last_probe = time.time()
-                    bright = self._probe_brightness()
-                    now = time.time()
-                    frames = capturer.frames_captured
-                    if frames > last_seen_count:
-                        last_seen_count = frames
-                        last_growth_time = now
-                    frozen = (now - last_growth_time) > FROZEN_SECONDS
-                    is_black = bright is not None and bright < 4.0
-                    no_permission = perm_watch.update(screen_capture_permitted())
-                    ok = not is_black and not frozen and not no_permission
-                    with self._lock:
-                        self._last_brightness = bright
-                        self._screen_ok = ok
-                        self._frozen_since = (last_growth_time if frozen
-                                              else None)
-                    if not ok:  # only log problems, not healthy probes
-                        print(f"[probe] PROBLEM brightness={bright} "
-                              f"frames={frames} frozen={frozen} "
-                              f"permission_denied={no_permission} "
-                              f"(no screen access?)", flush=True)
-                    if ok != self._last_probe_ok:  # log the transition, durably
-                        if not ok:
-                            self._log_diag(f"probe PROBLEM: brightness={bright} "
-                                           f"frames={frames} frozen={frozen} "
-                                           f"permission_denied={no_permission}")
-                        else:
-                            self._log_diag("probe recovered: screen_ok back to True")
-                        self._last_probe_ok = ok
-
-                    # Detector self-test: prove the ML pipeline still flags, so a
-                    # silent breakage doesn't masquerade as a clean feed.
-                    if time.time() - last_self_test >= self._self_test_secs:
-                        last_self_test = time.time()
-                        ok, why = self._self_test(detector)
-                        with self._lock:
-                            self._detector_ok = ok
-                        if not ok:
-                            print(f"[selftest] DETECTOR UNHEALTHY: {why}",
-                                  flush=True)
-
-                    # Local log-tamper. Retention is the ONLY sanctioned shrink
-                    # (and it resets the baseline via _prune), so between prunes
-                    # the line count must only grow. A missing file, an emptied
-                    # file, or a drop in line count all mean someone edited it.
-                    # Reported immutably (the cloud record is already safe).
-                    if uploader is not None:
-                        try:
-                            self._check_log_tamper(logger.flag_log, uploader)
-                        except Exception:
-                            pass
-                        try:
-                            self._check_frames_tamper(
-                                logger.flagged_frames_dir, uploader)
-                        except Exception:
-                            pass
-
-                    # Memory guard: bound the agent's own footprint regardless
-                    # of root cause -- see config.yaml's memory_guard block for
-                    # why this exists (confirmed live 2026-09-12: phys_footprint
-                    # reached ~1.8GB after ~3 days uptime).
-                    if (self._mem_guard_on
-                            and time.time() - last_mem_check >= self._mem_guard_secs):
-                        last_mem_check = time.time()
-                        try:
-                            self._check_memory_guard()
-                        except Exception:
-                            pass  # a failed check must never crash the loop
-
-                    # Browser-extension monitoring: baseline at first scan, then
-                    # flag any NEW extension — questionable (evasion) ones red,
-                    # anything else yellow for review.
-                    if (self._ext_on and uploader is not None
-                            and time.time() - last_ext_scan >= self._ext_scan):
-                        last_ext_scan = time.time()
-                        try:
-                            current = scan_extensions()
-                            prev = self._ext_baseline
-                            self._ext_baseline = set(current)
-                            if prev is not None:
-                                for key in set(current) - prev:
-                                    browser = key[0]
-                                    name = current[key]
-                                    q = is_questionable(
-                                        name, self._ext_questionable)
-                                    uploader.enqueue(
-                                        logger.log_extension(name, browser, q))
-                                    self._record_flag(
-                                        Verdict.FLAGGED if q else Verdict.ALERT,
-                                        {"app": browser,
-                                         "window_title": f"{browser}: {name}"})
-                                    print(f"[extension] new {browser} ext "
-                                          f"'{name}' questionable={q}", flush=True)
-                        except Exception:
-                            pass
-
-                    # VM-software monitoring: baseline at first scan, then flag
-                    # any NEW virtualization app/CLI tool as a yellow review
-                    # flag (dual-use -- legitimate dev tool or a network-level
-                    # bypass attempt, so not an automatic red incident).
-                    if (self._vm_on and uploader is not None
-                            and time.time() - last_vm_scan >= self._vm_scan):
-                        last_vm_scan = time.time()
-                        try:
-                            current = scan_vm()
-                            prev = self._vm_baseline
-                            self._vm_baseline = set(current)
-                            if prev is not None:
-                                for name in set(current) - prev:
-                                    path = current[name]
-                                    uploader.enqueue(
-                                        logger.log_vm_software(name, path))
-                                    self._record_flag(
-                                        Verdict.ALERT,
-                                        {"app": "EyeGuard",
-                                         "window_title":
-                                             f"Virtualization software: {name}"})
-                                    print(f"[vm] new virtualization software "
-                                          f"'{name}' at {path}", flush=True)
-                        except Exception:
-                            pass
-
-                # GREEN activity trail: record what app/site is active (no image)
-                # so a reviewer sees everywhere the user went — a new row on each
-                # change of location, plus a keepalive every heartbeat interval.
-                if ((self._activity_on or self._drm_on or self._signals_on)
-                        and time.time() - last_activity >= act_sample):
-                    last_activity = time.time()
-                    actx = capture_context()
-                    app_name = actx.get("app")
-                    if (app_name and not frontmost_is_self()
-                            and not is_ignored(actx, self._ignore)):
-                        if self._activity_on:
-                            loc = (f"{app_name}|"
-                                   f"{actx.get('url') or actx.get('window_title')}")
-                            now2 = time.time()
-                            if (loc != last_activity_loc
-                                    or now2 - last_activity_log >= act_heartbeat):
-                                rec = logger.log_activity(actx)
-                                if uploader is not None:
-                                    uploader.enqueue(rec)
-                                last_activity_loc = loc
-                                last_activity_log = now2
-                        # DRM streaming video macOS blanks to black -> yellow flag
-                        # tagged with the title (the pixels are unrecoverable).
-                        # Also suppresses the server-side "lost view of the
-                        # screen" alert while active (2026-09-07) -- see
-                        # uploader.note_drm_playing()'s docstring. Uses the
-                        # sticky lookup, not the raw one, so a fullscreen
-                        # video's blanked title doesn't lose attribution
-                        # right when it matters most.
-                        if self._drm_on:
-                            svc = self._drm_service_sticky(actx)
-                            black_now = self._screen_is_black()
-                            if svc and black_now:
-                                title = (actx.get("window_title")
-                                         or actx.get("url") or svc)
-                                now3 = time.time()
-                                if (title != self._last_drm_title
-                                        or now3 - self._last_drm_time
-                                        >= self._drm_repeat):
-                                    rec = logger.log_drm(actx, svc)
-                                    if uploader is not None:
-                                        uploader.enqueue(rec)
-                                    self._record_flag(Verdict.ALERT, actx)
-                                    self._last_drm_title = title
-                                    self._last_drm_time = now3
-                                if uploader is not None:
-                                    uploader.note_drm_playing()
-                            elif uploader is not None:
-                                uploader.note_drm_cleared()
-                        # SIGNAL flag: explicit term in the URL / search / title
-                        # (search queries surface here even with no image).
-                        if self._signals_on and not self._is_suppressed(actx):
-                            from .textscan import match_terms
-                            hay = ((actx.get("url") or "") + " "
-                                   + (actx.get("window_title") or ""))
-                            hits = match_terms(hay, self._text_terms)
-                            loc = actx.get("url") or actx.get("window_title")
-                            if hits and loc != self._last_signal_loc:
-                                now4 = time.time()
-                                red = (now4 - self._last_signal_red
-                                       >= self._signal_red_repeat)
-                                uploader and uploader.enqueue(
-                                    logger.log_text(hits, "url", actx, red=red))
-                                self._record_flag(
-                                    Verdict.FLAGGED if red else Verdict.ALERT, actx)
-                                if red:
-                                    self._last_signal_red = now4
-                                self._last_signal_loc = loc
-                                print(f"[signal] explicit URL/search {hits[:4]} "
-                                      f"({'RED' if red else 'yellow, within repeat window'})",
-                                      flush=True)
-                            elif not hits:
-                                self._last_signal_loc = None
-
-                # A full iteration finished with no exception -- clear any
-                # latched failure state. Without this, _watching was only
-                # ever set True once before the loop started, so a single
-                # transient error (e.g. a locked log file) grayed the icon
-                # permanently until the whole process restarted, even once
-                # every following iteration succeeded cleanly.
+                    if self._handle_frame(frame, detector, logger, uploader):
+                        self._read_screen_text(t, frame, logger, uploader)
+                if time.time() - t["probe"] > 15:
+                    t["probe"] = time.time()
+                    self._probe(t, capturer, perm_watch)
+                    self._periodic_checks(t, detector, logger, uploader)
+                self._location_tick(t, logger, uploader)
+                # A clean iteration clears a latched failure, so one transient error cannot gray the icon for good.
                 with self._lock:
                     self._watching = True
                     self._status_text = "watching"
@@ -841,19 +585,220 @@ class EyeGuardApp(rumps.App):
                 with self._lock:
                     self._watching = False
                     self._status_text = f"capture error: {type(e).__name__}"
-                # The plist defines no log paths, so print() goes nowhere --
-                # write the full traceback to a file in the user's own data
-                # dir instead, so a recurring error is actually diagnosable
-                # without needing a one-off foreground run to catch it live.
-                try:
-                    err_dir = Path(self.cfg["logging"]["flag_log"]).resolve().parent
-                    err_dir.mkdir(parents=True, exist_ok=True)
-                    with (err_dir / "agent_error.log").open("a") as f:
-                        f.write(f"\n--- {datetime.now().isoformat()} ---\n")
-                        f.write(traceback.format_exc())
-                except Exception:
-                    pass  # logging the error must never itself crash the loop
+                self._log_error()
             self._stop.wait(interval)
+
+    def _log_error(self):
+        """The plist has no log paths, so the traceback goes to a file."""
+        try:
+            err_dir = Path(self.cfg["logging"]["flag_log"]).resolve().parent
+            err_dir.mkdir(parents=True, exist_ok=True)
+            with (err_dir / "agent_error.log").open("a") as f:
+                f.write(f"\n--- {datetime.now().isoformat()} ---\n")
+                f.write(traceback.format_exc())
+        except Exception:
+            pass
+
+    def _due(self, t: dict, key: str, every: int) -> bool:
+        if time.time() - t[key] < every:
+            return False
+        t[key] = time.time()
+        return True
+
+    # ---- one frame -----------------------------------------------------------
+
+    def _handle_frame(self, frame, detector, logger, uploader) -> bool:
+        """The image layer. False if the frame was set aside (own windows, safe context): no OCR for it either."""
+        result = detector.analyze(frame.image)
+        with self._lock:
+            self._frames_analyzed += 1
+        if result.verdict not in (Verdict.FLAGGED, Verdict.ALERT, Verdict.REVIEW):
+            return True
+        ctx = capture_context()
+        if is_ignored(ctx, self._ignore):       # EyeGuard's own report and log windows
+            return False
+        grade = risk = None
+        if self._risk_on:                       # drop safe-context noise, grade the rest
+            a = assess(result.verdict.value, result.reason, ctx, self._risk)
+            if not a["keep"]:
+                return False
+            grade, risk = a["grade"], a["risk"]
+            if a.get("demote_to_alert"):
+                result.verdict = Verdict.ALERT
+        record = logger.log(result, frame.display_index, frame.image, context=ctx, grade=grade, risk=risk)
+        if uploader is not None:
+            uploader.enqueue(record)
+        self._record_flag(result.verdict, ctx)
+        return True
+
+    def _read_screen_text(self, t, frame, logger, uploader):
+        """The text layer (throttled): explicit text the image detector cannot see."""
+        if not (self._ocr_on and uploader is not None and self._due(t, "ocr", self._ocr_secs)):
+            return
+        try:
+            from .textscan import ocr, match_terms
+            hits = match_terms(ocr(frame.image), self._text_terms)
+            if len(set(hits)) >= self._ocr_min:
+                ctx = capture_context()
+                if not self._is_suppressed(ctx):
+                    uploader.enqueue(logger.log_text(hits, "screen", ctx))
+                    self._record_flag(Verdict.ALERT, ctx)
+                    print(f"[text] explicit screen text {hits[:4]}", flush=True)
+        except Exception:
+            pass
+
+    # ---- every ~15 s ----------------------------------------------------------
+
+    def _probe(self, t, capturer, perm_watch):
+        """Blindness check, independent of the change filter: black, frozen or permission refused."""
+        bright = self._probe_brightness()
+        now = time.time()
+        frames = capturer.frames_captured
+        if frames > t["seen_count"]:
+            t["seen_count"] = frames
+            t["growth"] = now
+        frozen = (now - t["growth"]) > t["frozen_after"]
+        is_black = bright is not None and bright < 4.0
+        no_permission = perm_watch.update(screen_capture_permitted())
+        ok = not is_black and not frozen and not no_permission
+        with self._lock:
+            self._last_brightness = bright
+            self._screen_ok = ok
+            self._frozen_since = t["growth"] if frozen else None
+        if not ok:
+            print(f"[probe] PROBLEM brightness={bright} frames={frames} frozen={frozen} "
+                  f"permission_denied={no_permission} (no screen access?)", flush=True)
+        if ok != self._last_probe_ok:       # log the transition, durably
+            if not ok:
+                self._log_diag(f"probe PROBLEM: brightness={bright} frames={frames} frozen={frozen} "
+                               f"permission_denied={no_permission}")
+            else:
+                self._log_diag("probe recovered: screen_ok back to True")
+            self._last_probe_ok = ok
+
+    def _periodic_checks(self, t, detector, logger, uploader):
+        # Detector self-test: a silently broken model must not look like a clean feed.
+        if self._due(t, "selftest", self._self_test_secs):
+            ok, why = self._self_test(detector)
+            with self._lock:
+                self._detector_ok = ok
+            if not ok:
+                print(f"[selftest] DETECTOR UNHEALTHY: {why}", flush=True)
+        if uploader is not None:     # local log and frame tampering; retention is the only sanctioned shrink
+            try:
+                self._check_log_tamper(logger.flag_log, uploader)
+            except Exception:
+                pass
+            try:
+                self._check_frames_tamper(logger.flagged_frames_dir, uploader)
+            except Exception:
+                pass
+        if self._mem_guard_on and self._due(t, "mem", self._mem_guard_secs):
+            try:
+                self._check_memory_guard()
+            except Exception:
+                pass
+        if self._ext_on and uploader is not None and self._due(t, "ext", self._ext_scan):
+            try:
+                self._scan_new_extensions(logger, uploader)
+            except Exception:
+                pass
+        if self._vm_on and uploader is not None and self._due(t, "vm", self._vm_scan):
+            try:
+                self._scan_new_vm_software(logger, uploader)
+            except Exception:
+                pass
+
+    def _scan_new_extensions(self, logger, uploader):
+        """Baseline at the first scan; a NEW extension is red if it is an evasion tool, else yellow."""
+        current = scan_extensions()
+        prev, self._ext_baseline = self._ext_baseline, set(current)
+        if prev is None:
+            return
+        for key in set(current) - prev:
+            browser, name = key[0], current[key]
+            q = is_questionable(name, self._ext_questionable)
+            uploader.enqueue(logger.log_extension(name, browser, q))
+            self._record_flag(Verdict.FLAGGED if q else Verdict.ALERT,
+                              {"app": browser, "window_title": f"{browser}: {name}"})
+            print(f"[extension] new {browser} ext '{name}' questionable={q}", flush=True)
+
+    def _scan_new_vm_software(self, logger, uploader):
+        """A new virtualization tool is yellow: dual-use."""
+        current = scan_vm()
+        prev, self._vm_baseline = self._vm_baseline, set(current)
+        if prev is None:
+            return
+        for name in set(current) - prev:
+            path = current[name]
+            uploader.enqueue(logger.log_vm_software(name, path))
+            self._record_flag(Verdict.ALERT, {"app": "EyeGuard", "window_title": f"Virtualization software: {name}"})
+            print(f"[vm] new virtualization software '{name}' at {path}", flush=True)
+
+    # ---- where the user is (every sample_seconds) -----------------------------
+
+    def _location_tick(self, t, logger, uploader):
+        if not (self._activity_on or self._drm_on or self._signals_on):
+            return
+        if not self._due(t, "activity", int(self._activity.get("sample_seconds", 20))):
+            return
+        ctx = capture_context()
+        if not ctx.get("app") or frontmost_is_self() or is_ignored(ctx, self._ignore):
+            return
+        if self._activity_on:
+            self._log_activity(t, ctx, logger, uploader)
+        if self._drm_on:
+            self._check_drm(ctx, logger, uploader)
+        if self._signals_on and not self._is_suppressed(ctx):
+            self._check_signals(ctx, logger, uploader)
+
+    def _log_activity(self, t, ctx, logger, uploader):
+        """GREEN trail, no image: a row on each change of location, and a keepalive every heartbeat_seconds."""
+        loc = f"{ctx.get('app')}|{ctx.get('url') or ctx.get('window_title')}"
+        now = time.time()
+        if loc != t["activity_loc"] or now - t["activity_log"] >= int(self._activity.get("heartbeat_seconds", 300)):
+            rec = logger.log_activity(ctx)
+            if uploader is not None:
+                uploader.enqueue(rec)
+            t["activity_loc"], t["activity_log"] = loc, now
+
+    def _check_drm(self, ctx, logger, uploader):
+        """DRM video is blanked by macOS: a yellow row with the title, and the "lost view of the screen" alert is
+        held while it plays. Sticky, because fullscreen video blanks the title just as playback starts."""
+        svc = self._drm_service_sticky(ctx)
+        black_now = self._screen_is_black()
+        if svc and black_now:
+            title = ctx.get("window_title") or ctx.get("url") or svc
+            now = time.time()
+            if title != self._last_drm_title or now - self._last_drm_time >= self._drm_repeat:
+                rec = logger.log_drm(ctx, svc)
+                if uploader is not None:
+                    uploader.enqueue(rec)
+                self._record_flag(Verdict.ALERT, ctx)
+                self._last_drm_title, self._last_drm_time = title, now
+            if uploader is not None:
+                uploader.note_drm_playing()
+        elif uploader is not None:
+            uploader.note_drm_cleared()
+
+    def _check_signals(self, actx, logger, uploader):
+        """An explicit term in the URL, search or title, image or not."""
+        from .textscan import match_terms
+        hits = match_terms((actx.get("url") or "") + " " + (actx.get("window_title") or ""), self._text_terms)
+        loc = actx.get("url") or actx.get("window_title")
+        if not hits:
+            self._last_signal_loc = None
+        elif loc != self._last_signal_loc:
+            now = time.time()
+            red = now - self._last_signal_red >= self._signal_red_repeat
+            uploader and uploader.enqueue(
+                logger.log_text(hits, "url", actx, red=red))
+            self._record_flag(Verdict.FLAGGED if red else Verdict.ALERT, actx)
+            if red:
+                self._last_signal_red = now
+            self._last_signal_loc = loc
+            print(f"[signal] explicit URL/search {hits[:4]} "
+                  f"({'RED' if red else 'yellow, within repeat window'})", flush=True)
 
     @staticmethod
     def _probe_brightness() -> float | None:
