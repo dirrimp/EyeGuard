@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as t:
 src = (ROOT / "eyeguard/findmy_watcher.py").read_text()
 dead = src.index("_cycle_facts_line(self.cfg, facts['start'], facts['start'], None)")
 check("the death path prints the facts before the marker is written", dead < src.index("_write_needs_setup(self.cfg, reason)", dead))
-check("the ok path prints facts after _note_ok", src.index("_note_ok(self.cfg)\n        print") < src.index("_cycle_facts_line(self.cfg, facts['start'], _token_fp"))
+check("the ok path prints facts after _note_ok", src.index("_note_ok(self.cfg)\n        _log") < src.index("_cycle_facts_line(self.cfg, facts['start'], _token_fp"))
 check("start token is read before any validate call", src.index('facts["start"] = _token_fp') < src.index("api._validate_token()"))
 check("facts code makes no network call", "requests" not in src[src.index("def _facts_path"):src.index("# --- Automatic session renewal")])
 print()

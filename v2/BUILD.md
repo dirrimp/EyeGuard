@@ -17,7 +17,8 @@ No PR for this branch until then.
 | G11 poller (poll.py) | not started | PRs #252/#253 touch it: merge or rebase them first |
 | Mac uploader | done, 828 -> 500 lines; Mac tests passed (b7c7d44) | tests/test_parity_uploader.py |
 | Mac session watcher | done, 862 -> 500 lines; Mac tests passed (598c3a3); SQL parts skipped, unchanged SQL | tests/test_parity_session_watcher.py |
-| Mac menubar, Find My watcher, others | not started | |
+| Find My watcher (Mac and G11) | done, 1383 -> 961 lines; pyicloud tests need the Mac | v1 tests + tests/test_parity_findmy.py (one layout assertion changed) |
+| Mac menubar, others | not started | |
 | Onn Android apps | not started | APK build and signing are not possible here |
 | Dashboard | not started | |
 
@@ -30,3 +31,4 @@ Deploy note: the router scripts change hash. Dad must publish a router manifest 
 ## Open before cutover (event alerts)
 - mdm_incidents rows: ported (written only by live rules); tests passed on 5c28ab5 (25/25).
 - Email wording is shortened in places (e.g. the "reachable again" email). Compare each with the live functions.
+- Deploy: findmy_watcher.py also runs on the G11; its hash change needs a new G11 manifest or the attest check reports drift.
