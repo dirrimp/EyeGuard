@@ -33,5 +33,5 @@ Deploy note: the router scripts change hash. Dad must publish a router manifest 
 - mdm_incidents rows: ported (written only by live rules); tests passed on 5c28ab5 (25/25).
 - Email wording is shortened in places (e.g. the "reachable again" email). Compare each with the live functions.
 - Deploy: findmy_watcher.py also runs on the G11; its hash change needs a new G11 manifest or the attest check reports drift.
-- Review pre-pass on d36318e: mechanical none; EG-COV-07 lists 130 lines (still to be read one by one); 1 inherited Opengrep note (intentional string split). Judgment passes not run yet.
+- Review pre-pass on d36318e: mechanical none; EG-COV-07 lists 130 lines (read 2026-12-25: comments, moved code and equivalent rewrites, no threshold or recipient changed; contextlib.suppress lines checked as a class); 1 inherited Opengrep note (intentional string split). Judgment passes not run yet.
 - Docker tests on d36318e (IT, G11): 29/30 pass; boot_reconcile needs macOS ctypes, same on main, passes with ctypes faked. tcpdump checks pass on the Mac.
