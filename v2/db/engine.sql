@@ -53,13 +53,14 @@ returns void language sql security definer set search_path = eg2, public as $$
    where r.id = p_rule and (not p_recovery or r.recover_subject is not null);
 $$;
 
--- One failed email stays queued and is retried next tick; it never blocks the others.
+-- One failed email stays queued and is retried next tick; it never blocks the others. Rows are locked, so the
+-- tick and an event trigger running at once cannot send the same email twice.
 create or replace function eg2.deliver() returns void
 language plpgsql security definer set search_path = eg2, public as $$
 declare m record;
 begin
   for m in select o.id, o.subject, o.html, r.via, r.live from eg2.outbox o join eg2.rule r on r.id = o.rule
-            where o.sent_at is null and not o.shadowed order by o.id loop
+            where o.sent_at is null and not o.shadowed order by o.id for update of o skip locked loop
     if not m.live then
       update eg2.outbox set shadowed = true where id = m.id;
       continue;
