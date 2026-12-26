@@ -19,7 +19,8 @@ No PR for this branch until then.
 | Mac session watcher | done, 862 -> 500 lines; Mac tests passed (598c3a3); SQL parts skipped, unchanged SQL | tests/test_parity_session_watcher.py |
 | Find My watcher (Mac and G11) | done, 1383 -> 961 lines; pyicloud tests passed on the Mac (09ffc4e) | v1 tests + tests/test_parity_findmy.py (one layout assertion changed) |
 | Mac menubar app | done, 1124 -> 991 lines (comments commit AST-checked; loop split separate); full Mac run 87/91 on d36318e, the 4 need docker (same on main) | tests/test_parity_menubar.py |
-| Mac: smaller modules, watchers | not started | |
+| Dashboard (docs/dashboard.js) | done; same page and server calls as today over 1500 random worlds (index.html and CSS untouched; not viewed in a real browser) | tests/test_parity_dashboard.js |
+| Mac: smaller modules, watchers | in progress | |
 | Onn Android apps | not started | APK build and signing are not possible here |
 | Dashboard | not started | |
 

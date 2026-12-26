@@ -67,12 +67,16 @@ function pruneFrameCache(rows){   // keep decrypted frames only for rows still o
   const keep = new Set(rows.map(r=>r.image_path));
   for(const [p,u] of frameCache) if(!keep.has(p)){ URL.revokeObjectURL(u); frameCache.delete(p); }
 }
+// Small DOM builder: class and text are optional; text is always set as text, never HTML.
+function h(tag, cls, text){
+  const e = document.createElement(tag); if(cls) e.className = cls; if(text !== undefined) e.textContent = text; return e;
+}
+const when = (d) => new Date(d).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
 function renderViewKey(){
   const box = $("viewkey"); box.replaceChildren();
-  const h = document.createElement("h2"); h.textContent = "Image viewing";
-  const p = (t)=>{ const e = document.createElement("p"); e.textContent = t; return e; };
-  const btn = (id, t, fn, cls)=>{ const b = document.createElement("button"); b.className = "btn" + (cls ? " " + cls : ""); b.id = id; b.textContent = t; b.addEventListener("click", fn); return b; };
-  box.append(h);
+  const p = (t)=>h("p", "", t);
+  const btn = (id, t, fn, cls)=>{ const b = h("button", "btn" + (cls ? " " + cls : ""), t); b.id = id; b.addEventListener("click", fn); return b; };
+  box.append(h("h2", "", "Image viewing"));
   if(!(window.crypto && crypto.subtle && window.indexedDB && window.EGViewer)){
     box.append(p("This browser can't hold a viewing key."));
   } else if(!device){
@@ -81,9 +85,9 @@ function renderViewKey(){
         try{ device = await EGViewer.enroll(); }catch(e){ alert("Could not create a key in this browser."); return; }
         renderViewKey(); load(); }, "primary"));
   } else {
-    const fp = document.createElement("div"); fp.className = "vkfp"; fp.textContent = "Fingerprint: " + device.fingerprint;
-    const ta = document.createElement("textarea"); ta.readOnly = true; ta.rows = 6; ta.value = device.pem;
-    const row = document.createElement("div"); row.className = "vkbtns";
+    const fp = h("div", "vkfp", "Fingerprint: " + device.fingerprint);
+    const ta = h("textarea"); ta.readOnly = true; ta.rows = 6; ta.value = device.pem;
+    const row = h("div", "vkbtns");
     row.append(btn("vkCopy", "Copy public key", async ()=>{
       try{ await navigator.clipboard.writeText(device.pem); } catch(e){ ta.select(); document.execCommand("copy"); } }),
       btn("vkRemove", "Remove key", async ()=>{
@@ -181,11 +185,9 @@ async function loadApps(){
             : o.block_ok===true ? ["ok","Block list applied ("+esc(o.block_count)+")"]
             : ["bad","Block list not applied"+(o.block_detail? ": "+esc(o.block_detail):"")];
   // G11 code integrity: the G11's own report compared by the database with what Dad's CI published
-  const as = at && !at.error && at.data ? at.data.state : null;
-  const att = as==="ok" ? ["ok","G11 code matches approved (self-reported)"]
-            : as==="outdated" ? ["warn","G11 running older approved code"]
-            : as==="drift" ? ["bad","G11 CODE DIFFERS FROM APPROVED"]
-            : as==="no_manifest" ? ["warn","No approved G11 manifest published yet"] : null;
+  const ATTEST = {ok:["ok","G11 code matches approved (self-reported)"], outdated:["warn","G11 running older approved code"],
+    drift:["bad","G11 CODE DIFFERS FROM APPROVED"], no_manifest:["warn","No approved G11 manifest published yet"]};
+  const att = (at && !at.error && at.data && ATTEST[at.data.state]) || null;
   const chips = [sup, att, ["", "Last app list "+esc(ago(o.last_snapshot_at))],
                  ["ok", okk.length+" approved"], pend.length? ["warn", pend.length+" pending"] : null,
                  den.length? ["bad", den.length+" denied"] : null, blk].filter(Boolean)
@@ -196,13 +198,12 @@ async function loadApps(){
   }
   if(pend.length) html += `<div class="asec"><h3>Awaiting your decision</h3>`
     + pend.map(a=>arow(a,[["approve","Approve"],["deny","Deny"]])).join("")+`</div>`;
-  if(okk.length) html += `<details class="asec"><summary>Approved list (${okk.length})</summary>`
-    + okk.map(a=>arow(a,[["revoke","Revoke"]])).join("")+`</details>`;
-  if(den.length) html += `<details class="asec"><summary>Denied (${den.length})</summary>`
-    + den.map(a=>arow(a,[["approve","Approve instead"]])).join("")+`</details>`;
+  const folded = (title, list, btns) => !list.length ? "" : `<details class="asec"><summary>${title} (${list.length})</summary>`
+    + list.map(a=>arow(a,btns)).join("")+`</details>`;
+  html += folded("Approved list", okk, [["revoke","Revoke"]]) + folded("Denied", den, [["approve","Approve instead"]]);
   if(gaps.length) html += `<details class="asec"${gaps.some(g=>!g.ended_at)?" open":""}><summary>Monitoring gaps (${gaps.length})</summary>`
     + gaps.map(g=>`<div class="arow"><div><div class="aname">${esc(KIND[g.kind]||g.kind)}</div>`
-      + `<div class="asub">${esc(new Date(g.started_at).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}))}`
+      + `<div class="asub">${esc(when(g.started_at))}`
       + ` · ${g.ended_at? "lasted "+esc(dur(g.started_at,g.ended_at)) : "STILL OPEN ("+esc(dur(g.started_at))+" so far)"}`
       + `${g.detail? " · "+esc(g.detail):""}</div></div>`
       + `<span class="chip ${g.ended_at?"warn":"bad"}"><span class="ct">${g.ended_at?"resolved":"open"}</span></span></div>`).join("")
@@ -263,21 +264,14 @@ async function loadTitles(){
   setTab("navTv", true);
   const keep = new Set(data.map(r=>r.id));
   for(const id of titleCache.keys()) if(!keep.has(id)) titleCache.delete(id);
-  const panel = document.createElement("div"); panel.className = "apanel";
-  const h = document.createElement("h2"); h.textContent = "YouTube TV";
-  panel.append(h);
-  const list = document.createElement("div"); list.className = "asec";
+  const panel = h("div", "apanel"), list = h("div", "asec");
+  panel.append(h("h2", "", "YouTube TV"));
   panel.append(list);
   for(const r of data){
     const t = await titleFor(r);
-    const row = document.createElement("div"); row.className = "arow";
-    const left = document.createElement("div");
-    const name = document.createElement("div"); name.className = "aname";
-    const when = document.createElement("div"); when.className = "asub";
-    when.textContent = new Date(r.received_at).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
-    if(t.err){ name.textContent = "\u{1F512} " + (TITLE_MSG[t.err] || TITLE_MSG.auth); }
-    else { name.textContent = t.title; }
-    left.append(name, when); row.append(left); list.append(row);
+    const row = h("div", "arow"), left = h("div");
+    const name = h("div", "aname", t.err ? "\u{1F512} " + (TITLE_MSG[t.err] || TITLE_MSG.auth) : t.title);
+    left.append(name, h("div", "asub", when(r.received_at))); row.append(left); list.append(row);
   }
   box.replaceChildren(panel);
 }
@@ -296,8 +290,7 @@ async function load(){
   $("cGreen").textContent  = rows.filter(r=>r.verdict==="clear").length;
   if(rows.length){
     const t = new Date(rows[0].flagged_at);
-    $("lastSeen").textContent = "Latest " + t.toLocaleString([],
-      {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+    $("lastSeen").textContent = "Latest " + when(t);
   }
 
   // signed URLs for the images (private bucket)
@@ -390,16 +383,13 @@ function card(r, dt, signed, backMin){
       + `<span class="pill green">${label}</span><span class="where">${where(r)}</span><span class="time">${time}</span></div></div></div>`;
   }
   const red = r.verdict==="flagged";
-  const rs = devReason(r.reason);
-  const drm = rs.startsWith("drm"), tamper = rs.startsWith("tamper"), ext = rs.startsWith("extension");
-  const vm = rs.startsWith("vm");
-  const txt = rs.startsWith("text"), sig = rs.startsWith("signal"), phone = rs.startsWith("phone");
-  const net = rs.startsWith("net-");   // router network monitor: no image exists for these
+  const rs = devReason(r.reason), is = (kind) => rs.startsWith(kind);
+  const drm = is("drm"), tamper = is("tamper"), ext = is("extension"), vm = is("vm"), txt = is("text"), sig = is("signal"), phone = is("phone");
+  const net = is("net-");   // router network monitor: no image exists for these
   const sevCls = red?"red":"yellow";
-  const sevTxt = phone ? "Phone"
-                     : net ? "Network"
-                     : red ? (tamper?"Tamper":sig?"Search":(r.is_nudity?"Nudity":"Revealing"))
-                     : (drm?"DRM Video":ext?"Extension":vm?"Virtualization":txt?"Text":sig?"Search":"Suggestive");
+  const sevTxt = phone ? "Phone" : net ? "Network"
+    : red ? (tamper?"Tamper":sig?"Search":(r.is_nudity?"Nudity":"Revealing"))
+    : (drm?"DRM Video":ext?"Extension":vm?"Virtualization":txt?"Text":sig?"Search":"Suggestive");
   const gcls = {Likely:"g-hi",Possible:"g-mid",Borderline:"g-lo"}[r.grade]||"";
   const grade = r.grade? `<span class="grade ${gcls}">${esc(r.grade)}</span>` : "";
   const shortOut = phone && isDark(r) && backMin != null;
@@ -409,17 +399,17 @@ function card(r, dt, signed, backMin){
     ? `<div class="thumb-enc" data-path="${esc(r.image_path)}" data-flag="${esc(r.flagged_at)}"><b>&#128274; Encrypted</b><small>${device ? "Decrypting on this device\u2026" : ""}</small></div>`
     : (url? `<img class="thumb" src="${url}" loading="lazy">` : "");
   const detail = esc((rs.split(/—(.+)/)[1]||"").trim());
+  const tail = () => esc(rs.split(/:(.+)/)[1]||"").trim();   // what follows "kind:"
   const what = shortOut ? "Short outage: silent for "+esc((rs.match(/silent for (\d+)s/)||[])[1]||"?")+"s, then active again "+esc(backMin)+" min later ("+esc(r.app||"iPhone")+", via network)"
-                   : phone ? esc(rs.split(/:(.+)/)[1]||"").trim()+" ("+esc(r.app||"iPhone")+", via network)"
-                   : tamper ? esc(rs.split(/:(.+)/)[1]||"").trim()+": possible tampering"
-                   : ext ? esc(rs.split(/:(.+)/)[1]||"").trim()+" (review)"
-                   : vm ? esc(rs.split(/:(.+)/)[1]||"").trim()+" (review)"
-                   : net ? esc(rs.replace(/^net-[a-z]+:\s*/, ""))
-                   : txt ? "Explicit text"+(detail? ": "+detail : "")
-                   : sig ? "Explicit search"+(detail? ": "+detail : "")
-                   : red ? ""
-                   : drm ? "Protected video, couldn't be checked. Title logged."
-                   : esc((r.reason||"").split(":").pop()||"suggestive");
+    : phone ? tail()+" ("+esc(r.app||"iPhone")+", via network)"
+    : tamper ? tail()+": possible tampering"
+    : ext || vm ? tail()+" (review)"
+    : net ? esc(rs.replace(/^net-[a-z]+:\s*/, ""))
+    : txt ? "Explicit text"+(detail? ": "+detail : "")
+    : sig ? "Explicit search"+(detail? ": "+detail : "")
+    : red ? ""
+    : drm ? "Protected video, couldn't be checked. Title logged."
+    : esc((r.reason||"").split(":").pop()||"suggestive");
   return `<div class="card ${sevCls}"${shortOut ? ` title="${esc(rs)}"` : ""}>${img}<div class="body"><div class="rtop">`
     + `<span class="pill ${sevCls}">${sevTxt}</span>${grade}${place}<span class="time">${time}</span>`
     + `</div>${what? `<div class="what">${what}</div>` : ""}</div></div>`;
